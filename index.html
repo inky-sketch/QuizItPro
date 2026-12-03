@@ -39,6 +39,14 @@
         ::-webkit-scrollbar-track { background: transparent; }
         ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
         .dark ::-webkit-scrollbar-thumb { background: #475569; }
+        button, select, label, [onclick] { cursor: pointer; }
+        button:disabled { cursor: not-allowed; }
+        button, select, input, textarea { transition: background-color .15s, border-color .15s, box-shadow .15s, color .15s, opacity .15s; }
+        button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #4255ff; outline-offset: 2px; }
+        .dark input, .dark textarea, .dark select { color-scheme: dark; }
+        #custom-modal > div { animation: qpop .15s ease-out; }
+        @keyframes qpop { from { opacity: 0; transform: scale(.97); } to { opacity: 1; transform: none; } }
+        @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
     </style>
 </head>
 <body class="bg-qLightBg dark:bg-qDarkBg text-slate-800 dark:text-slate-100 min-h-screen flex font-sans select-none transition-colors duration-200">
@@ -101,7 +109,7 @@
     </div>
 
     <div id="custom-modal" class="fixed inset-0 bg-black/60 backdrop-blur-sm hidden items-center justify-center z-50 p-4">
-        <div class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4">
+        <div class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl space-y-4">
             <h3 id="modal-title" class="text-xl font-black">Notice</h3>
             <p id="modal-msg" class="text-sm text-slate-500 dark:text-slate-400"></p>
             <div id="modal-custom-content"></div>
@@ -246,16 +254,59 @@
             return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
         }
 
+        // ===== Saved study progress (survives leaving the page, reloads, closing the tab) =====
+        const PROG_KEY = 'quizit_progress_v1';
+        const SAVERS = {};
+        function hashStr(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+        function setSig(set, text) { return hashStr(JSON.stringify(set.terms.map(t => text ? [t.id, t.term, t.definition] : t.id).sort())); }
+        function progStore() { try { return JSON.parse(localStorage.getItem(PROG_KEY)) || {}; } catch (e) { return {}; } }
+        function saveProgress(set, mode, data) {
+            try { const a = progStore(); (a[set.id] = a[set.id] || {})[mode] = { s1: setSig(set, false), s2: setSig(set, true), data }; localStorage.setItem(PROG_KEY, JSON.stringify(a)); } catch (e) {}
+        }
+        function loadProgress(set, mode) {
+            const e = (progStore()[set.id] || {})[mode];
+            if (!e) return null;
+            const textMode = ['test', 'match', 'memory', 'blast'].includes(mode);
+            if (e.s1 !== setSig(set, false) || (textMode && e.s2 !== setSig(set, true))) { clearProgress(set.id, mode); return null; }
+            return e.data;
+        }
+        function clearProgress(id, mode) {
+            try { const a = progStore(); if (!a[id]) return; if (mode) delete a[id][mode]; else delete a[id]; localStorage.setItem(PROG_KEY, JSON.stringify(a)); } catch (e) {}
+        }
+        function hasProgress(set, mode) { return !!loadProgress(set, mode); }
+        function shuffleArr(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+        function persistCurrentView() { try { const f = SAVERS[router.currentView]; if (f) f(); } catch (e) {} }
+        function leaveCurrentView(v) {
+            persistCurrentView();
+            if (v === 'match') { clearInterval(matchState.interval); matchState.playing = false; }
+            if (v === 'blast') stopBlast();
+        }
+        function progressBar(set) {
+            if (!['flashcards', 'learn', 'test', 'match', 'blast', 'blocks', 'memory'].some(m => hasProgress(set, m))) return '';
+            return `<div class="flex items-center justify-between gap-3 text-xs bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 font-semibold px-4 py-3 rounded-2xl"><span>You have unfinished sessions. They resume automatically.</span><button onclick="clearProgress('${set.id}'); window.router.navigate('study', {setId: '${set.id}'})" class="underline shrink-0">Reset all</button></div>`;
+        }
+        function decorateHub(setId) {
+            const set = getDB().sets.find(s => s.id === setId); if (!set) return;
+            ['flashcards', 'learn', 'test', 'match', 'blast', 'blocks', 'memory'].forEach(m => {
+                if (!hasProgress(set, m)) return;
+                const el = document.querySelector(`[onclick*="navigate('${m}'"]`);
+                if (el) { el.classList.add('relative'); el.insertAdjacentHTML('afterbegin', '<span class="absolute top-4 right-4 text-[10px] font-black uppercase bg-amber-100 dark:bg-amber-950/40 text-amber-600 px-2 py-0.5 rounded-md">In progress</span>'); }
+            });
+        }
+
         const router = {
             currentView: 'dashboard',
             params: {},
             navigate(view, params = {}) {
+                leaveCurrentView(this.currentView);
+                const navView = view === 'folder' ? 'folders' : (view === 'merge' ? 'library' : view);
                 this.currentView = view;
                 this.params = params;
                 window.scrollTo(0,0);
+                if (window.innerWidth < 768) document.getElementById('sidebar').classList.add('-translate-x-full');
                 
                 document.querySelectorAll('.nav-btn').forEach(btn => {
-                    if (btn.getAttribute('data-view') === view) {
+                    if (btn.getAttribute('data-view') === navView) {
                         btn.classList.add('bg-blue-50', 'dark:bg-slate-800', 'text-qBlue');
                     } else {
                         btn.classList.remove('bg-blue-50', 'dark:bg-slate-800', 'text-qBlue');
@@ -267,8 +318,10 @@
                     case 'dashboard': app.innerHTML = renderDashboard(); break;
                     case 'library': app.innerHTML = renderLibrary(); break;
                     case 'folders': app.innerHTML = renderFolders(); break;
-                    case 'creator': app.innerHTML = renderCreator(params.setId); initCreatorForm(params.setId); break;
-                    case 'study': app.innerHTML = renderStudyHub(params.setId); break;
+                    case 'folder': app.innerHTML = renderFolderView(params.folderId); break;
+                    case 'merge': app.innerHTML = renderMerge(params.preselect || []); mergeList(); mergeDefaults(); mergePreview(); break;
+                    case 'creator': app.innerHTML = renderCreator(params.setId); initCreatorForm(params.setId, params.folderId); break;
+                    case 'study': app.innerHTML = renderStudyHub(params.setId); decorateHub(params.setId); break;
                     case 'flashcards': app.innerHTML = renderFlashcards(params.setId); initFlashcardsEngine(params.setId); break;
                     case 'learn': app.innerHTML = renderLearn(params.setId); initLearnEngine(params.setId); break;
                     case 'test': app.innerHTML = renderTest(params.setId); initTestEngine(params.setId); break;
@@ -341,18 +394,28 @@
                             <p class="text-sm text-slate-500">All your flashcard sets in one place.</p>
                         </div>
                         <div class="flex gap-2 w-full sm:w-auto">
-                            <input type="text" oninput="filterLibrarySets(this.value)" placeholder="Filter sets..." class="bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark px-4 py-2 rounded-xl text-sm outline-none w-full sm:w-64">
+                            <input type="text" id="lib-filter" oninput="filterLibrarySets(this.value)" placeholder="Filter sets..." class="bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark px-4 py-2 rounded-xl text-sm outline-none w-full sm:w-64">
+                            <button onclick="window.router.navigate('merge')" class="shrink-0 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 font-bold px-3 py-2 rounded-xl text-xs transition">🔀 Merge</button>
+                            <select onchange="libSort = this.value; const st = getSettings(); st.libSort = libSort; saveSettings(st); filterLibrarySets(document.getElementById('lib-filter').value)" class="shrink-0 bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark px-3 py-2 rounded-xl text-xs font-bold outline-none">${[['added', 'Oldest first'], ['recent', 'Newest first'], ['az', 'A–Z'], ['za', 'Z–A'], ['terms', 'Most terms']].map(o => `<option value="${o[0]}" ${libSort === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>
                         </div>
                     </div>
 
                     <div id="library-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        ${db.sets.map(set => libraryCardHtml(set)).join('')}
+                        ${sortSets(db.sets).map(set => libraryCardHtml(set)).join('') || '<p class="text-sm text-slate-400 col-span-full">No study sets yet. Create one to get started.</p>'}
                     </div>
                 </div>
             `;
         }
 
-        function libraryCardHtml(set) {
+        let libSort = getSettings().libSort || 'added';
+        function sortSets(a) {
+            const l = a.slice(), cmp = (x, y) => x.title.localeCompare(y.title, undefined, { numeric: true, sensitivity: 'base' });
+            if (libSort === 'az') l.sort(cmp); else if (libSort === 'za') l.sort((x, y) => cmp(y, x));
+            else if (libSort === 'terms') l.sort((x, y) => y.terms.length - x.terms.length);
+            else if (libSort === 'recent') l.sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+            return l;
+        }
+        function libraryCardHtml(set, inFolderId) {
             return `
                 <div class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-2xl p-6 hover:shadow-lg transition flex flex-col justify-between group">
                     <div>
@@ -361,6 +424,7 @@
                             <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
                                 <button onclick="window.router.navigate('creator', {setId: '${set.id}'})" class="p-1 hover:text-qBlue">✏️</button>
                                 <button onclick="shareSetCode('${set.id}')" class="p-1 hover:text-qBlue" title="Share link">🔗</button>
+                                ${inFolderId ? `<button onclick="removeFromFolder('${set.id}')" class="p-1 hover:text-qBlue" title="Remove from folder">📤</button>` : ''}
                                 <button onclick="deleteSet('${set.id}')" class="p-1 hover:text-red-500">🗑️</button>
                             </div>
                         </div>
@@ -379,7 +443,7 @@
             const db = getDB();
             const filtered = db.sets.filter(s => s.title.toLowerCase().includes(query.toLowerCase()) || (s.description && s.description.toLowerCase().includes(query.toLowerCase())));
             const grid = document.getElementById('library-grid');
-            grid.innerHTML = filtered.length === 0 ? `<p class="text-sm text-slate-400 col-span-full">No matching sets.</p>` : filtered.map(s => libraryCardHtml(s)).join('');
+            grid.innerHTML = filtered.length === 0 ? `<p class="text-sm text-slate-400 col-span-full">No matching sets.</p>` : sortSets(filtered).map(s => libraryCardHtml(s)).join('');
         }
 
         function deleteSet(id) {
@@ -387,7 +451,9 @@
                 const db = getDB();
                 db.sets = db.sets.filter(s => s.id !== id);
                 saveDB(db);
-                window.router.navigate('library');
+                clearProgress(id);
+                const v = window.router.currentView;
+                window.router.navigate(v === 'folder' ? 'folder' : 'library', v === 'folder' ? window.router.params : {});
             });
         }
 
@@ -407,18 +473,130 @@
                         ${db.folders.length === 0 ? `<p class="text-sm text-slate-400">No folders created yet.</p>` : db.folders.map(f => {
                             const setNum = db.sets.filter(s => s.folderId === f.id).length;
                             return `
-                                <div class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-2xl p-6 flex items-center justify-between shadow-sm hover:shadow-md transition">
+                                <div onclick="window.router.navigate('folder', {folderId: '${f.id}'})" class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-2xl p-6 flex items-center justify-between shadow-sm hover:shadow-md hover:border-qBlue transition cursor-pointer">
                                     <div>
                                         <h3 class="font-bold text-base mb-1">📁 ${escapeHtml(f.title)}</h3>
                                         <span class="text-xs text-slate-400">${setNum} sets inside</span>
                                     </div>
-                                    <button onclick="deleteFolder('${f.id}')" class="text-slate-400 hover:text-red-500 p-2">🗑️</button>
+                                    <div class="flex items-center"><button onclick="event.stopPropagation(); renameFolderPrompt('${f.id}')" class="text-slate-400 hover:text-qBlue p-2" title="Rename folder">✏️</button><button onclick="event.stopPropagation(); deleteFolder('${f.id}')" class="text-slate-400 hover:text-red-500 p-2" title="Delete folder">🗑️</button></div>
                                 </div>
                             `;
                         }).join('')}
                     </div>
                 </div>
             `;
+        }
+
+        function renderFolderView(fid) {
+            const db = getDB(), f = db.folders.find(x => x.id === fid);
+            if (!f) return `<div class="p-8 text-center text-slate-400 space-y-3"><p>Folder not found.</p><button onclick="window.router.navigate('folders')" class="text-qBlue font-bold text-sm hover:underline">&larr; All Folders</button></div>`;
+            const sets = db.sets.filter(s => s.folderId === fid);
+            const b = 'text-xs font-bold px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition';
+            const ids = JSON.stringify(sets.map(s => s.id)).replace(/"/g, "'");
+            return `<div class="space-y-6 pb-16">
+                <div class="bg-white dark:bg-[#181632] p-6 rounded-3xl border border-qBorderLight dark:border-qBorderDark shadow-sm space-y-3">
+                    <button onclick="window.router.navigate('folders')" class="text-xs font-bold text-qBlue uppercase tracking-wider hover:underline">&larr; All Folders</button>
+                    <h1 class="text-2xl font-black">📁 ${escapeHtml(f.title)}</h1>
+                    <p class="text-sm text-slate-500">${sets.length} set${sets.length === 1 ? '' : 's'}</p>
+                    <div class="flex flex-wrap gap-2">
+                        <button onclick="window.router.navigate('creator', {folderId: '${f.id}'})" class="bg-qBlue text-white font-bold px-3 py-2 rounded-xl text-xs">+ New set here</button>
+                        <button onclick="renameFolderPrompt('${f.id}')" class="${b}">✏️ Rename</button>
+                        <button onclick="addSetsToFolder('${f.id}')" class="${b}">Add existing sets</button>
+                        ${sets.length > 1 ? `<button onclick="window.router.navigate('merge', {preselect: ${ids}})" class="${b}">🔀 Merge these</button>` : ''}
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    ${sets.length ? sortSets(sets).map(s => libraryCardHtml(s, f.id)).join('') : `<p class="text-sm text-slate-400 col-span-full">This folder is empty. Add existing sets or create a new one.</p>`}
+                </div>
+            </div>`;
+        }
+        function addSetsToFolder(fid) {
+            const c = getDB().sets.filter(s => s.folderId !== fid);
+            if (!c.length) { showModal('Nothing to add', 'All your sets are already in this folder.'); return; }
+            showModal('Add sets to folder', 'Tick the sets to move into this folder.', () => {
+                const ids = [...document.querySelectorAll('.atf:checked')].map(x => x.value), d = getDB();
+                d.sets.forEach(s => { if (ids.includes(s.id)) s.folderId = fid; });
+                saveDB(d); window.router.navigate('folder', { folderId: fid });
+            }, `<div class="max-h-64 overflow-y-auto space-y-1.5">${c.map(s => `<label class="flex items-center gap-3 p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs cursor-pointer"><input type="checkbox" class="atf" value="${escapeHtml(s.id)}"><span class="min-w-0"><b class="block truncate">${escapeHtml(s.title)}</b><span class="text-slate-400">${escapeHtml(getFolderName(s.folderId))}</span></span></label>`).join('')}</div>`);
+        }
+        function removeFromFolder(id) {
+            const d = getDB(), s = d.sets.find(x => x.id === id);
+            if (s) { s.folderId = ''; saveDB(d); }
+            window.router.navigate('folder', window.router.params);
+        }
+
+        // ----- Merge sets -----
+        let mergeSel = [], mergeTouched = false;
+        function renderMerge(pre) {
+            const db = getDB(); mergeTouched = false;
+            mergeSel = (pre || []).filter(id => db.sets.some(s => s.id === id));
+            const card = 'bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 shadow-sm';
+            const f = 'w-full bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark rounded-xl p-3 text-sm outline-none select-text';
+            return `<div class="max-w-3xl mx-auto space-y-6 pb-16">
+                <div class="${card}"><button onclick="window.router.navigate('library')" class="text-xs font-bold text-qBlue uppercase tracking-wider hover:underline">&larr; Back to Library</button>
+                    <h1 class="text-2xl font-black mt-1">Merge Sets</h1><p class="text-sm text-slate-500">Combine sets into a new one. Originals are kept unless you tick delete.</p></div>
+                <div class="${card} space-y-3"><h2 class="font-black">1. Pick sets <span class="text-xs font-normal text-slate-400">(cards are added in pick order)</span></h2><div id="merge-list" class="space-y-2 max-h-80 overflow-y-auto"></div></div>
+                <div class="${card} space-y-3"><h2 class="font-black">2. Options</h2>
+                    <input id="merge-title" class="${f}" placeholder="New set title" oninput="mergeTouched = true">
+                    <select id="merge-folder" onchange="this.dataset.t = 1" class="${f}"><option value="">(No Folder)</option>${db.folders.map(x => `<option value="${x.id}">${escapeHtml(x.title)}</option>`).join('')}</select>
+                    <select id="merge-dup" onchange="mergePreview()" class="${f}"><option value="exact">Remove exact duplicates (same term and definition)</option><option value="term">Combine cards with the same term</option><option value="keep">Keep every card</option></select>
+                    <label class="flex items-center gap-2 text-sm"><input type="checkbox" id="merge-del" class="rounded"> Delete the original sets afterwards</label></div>
+                <div class="${card} flex flex-wrap items-center justify-between gap-3"><span id="merge-preview" class="text-sm text-slate-500"></span><button onclick="doMerge()" class="bg-qBlue text-white font-bold px-6 py-2.5 rounded-xl text-sm">Merge Sets</button></div>
+            </div>`;
+        }
+        function mergeList() {
+            const el = document.getElementById('merge-list'); if (!el) return;
+            el.innerHTML = getDB().sets.map(s => {
+                const on = mergeSel.includes(s.id);
+                return `<label class="flex items-center gap-3 p-3 rounded-2xl border ${on ? 'border-qBlue bg-blue-50 dark:bg-slate-800' : 'border-qBorderLight dark:border-qBorderDark'} cursor-pointer text-sm"><input type="checkbox" ${on ? 'checked' : ''} onchange="toggleMerge('${s.id}', this.checked)" class="rounded"><span class="flex-1 min-w-0"><b class="block truncate">${escapeHtml(s.title)}</b><span class="text-xs text-slate-400">${s.terms.length} terms</span></span>${on ? `<span class="w-6 h-6 rounded-full bg-qBlue text-white text-xs font-black flex items-center justify-center">${mergeSel.indexOf(s.id) + 1}</span>` : ''}</label>`;
+            }).join('') || '<p class="text-sm text-slate-400">No sets yet.</p>';
+        }
+        function toggleMerge(id, on) { mergeSel = on ? mergeSel.concat(id) : mergeSel.filter(x => x !== id); mergeList(); mergeDefaults(); mergePreview(); }
+        function mergeDefaults() {
+            const db = getDB(), ss = mergeSel.map(i => db.sets.find(s => s.id === i)).filter(Boolean);
+            const t = document.getElementById('merge-title'), f = document.getElementById('merge-folder');
+            if (t && !mergeTouched) t.value = ss.length ? ('Merged: ' + ss.map(s => s.title).join(' + ')).slice(0, 120) : '';
+            if (f && ss.length && !f.dataset.t) f.value = db.folders.some(x => x.id === ss[0].folderId) ? ss[0].folderId : '';
+        }
+        function mergeCompute() {
+            const db = getDB(), mode = document.getElementById('merge-dup').value, out = [], idx = new Map();
+            const n = x => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim();
+            let removed = 0;
+            mergeSel.map(i => db.sets.find(s => s.id === i)).filter(Boolean).forEach(s => s.terms.forEach(t => {
+                const c = { id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), term: t.term, definition: t.definition, image: t.image || '', imageSide: t.imageSide || 'back', starred: !!t.starred };
+                const k = mode === 'exact' ? n(t.term) + '\u0001' + n(t.definition) : (mode === 'term' && n(t.term) ? n(t.term) : null);
+                if (k !== null && idx.has(k)) {
+                    removed++;
+                    const e = idx.get(k);
+                    if (!e.image && c.image) { e.image = c.image; e.imageSide = c.imageSide; }
+                    if (mode === 'term' && c.definition && !n(e.definition).includes(n(c.definition))) e.definition += '; ' + c.definition;
+                    return;
+                }
+                if (k !== null) idx.set(k, c);
+                out.push(c);
+            }));
+            return { terms: out, removed, mode };
+        }
+        function mergePreview() {
+            const el = document.getElementById('merge-preview'); if (!el) return;
+            if (mergeSel.length < 2) { el.textContent = mergeSel.length ? 'Pick one more set.' : 'Pick at least two sets.'; return; }
+            const r = mergeCompute();
+            el.innerHTML = '<b>' + r.terms.length + '</b> cards in the new set' + (r.removed ? ' · ' + r.removed + (r.mode === 'term' ? ' combined' : ' duplicates removed') : '');
+        }
+        function doMerge() {
+            if (mergeSel.length < 2) { showToast('Pick at least two sets to merge.', true); return; }
+            if (!document.getElementById('merge-title').value.trim()) { showToast('Enter a title for the new set.', true); return; }
+            if (document.getElementById('merge-del').checked) showModal('Delete originals?', 'The original sets will be deleted after merging.', finishMerge);
+            else finishMerge();
+        }
+        function finishMerge() {
+            const r = mergeCompute(), db = getDB(), id = 'set_' + Date.now();
+            const names = mergeSel.map(i => (db.sets.find(s => s.id === i) || {}).title).join(', ');
+            db.sets.push({ id, title: document.getElementById('merge-title').value.trim().slice(0, 200), description: ('Merged from ' + names).slice(0, 300), folderId: document.getElementById('merge-folder').value, createdAt: Date.now(), terms: r.terms });
+            if (document.getElementById('merge-del').checked) { mergeSel.forEach(i => clearProgress(i)); db.sets = db.sets.filter(s => !mergeSel.includes(s.id)); }
+            saveDB(db);
+            window.router.navigate('study', { setId: id });
+            showToast('Merged ' + r.terms.length + ' cards ✓');
         }
 
         function createNewFolderPrompt() {
@@ -451,7 +629,7 @@
             currentEditingSetId = setId;
             return `
                 <div class="max-w-4xl mx-auto space-y-6 pb-16">
-                    <div class="flex justify-between items-center bg-white dark:bg-[#181632] p-6 rounded-3xl border border-qBorderLight dark:border-qBorderDark shadow-sm">
+                    <div class="flex justify-between items-center bg-white/95 dark:bg-[#181632]/95 backdrop-blur p-6 rounded-3xl border border-qBorderLight dark:border-qBorderDark shadow-sm sticky top-20 z-20">
                         <h1 class="text-2xl font-black">${setId ? 'Edit Study Set' : 'Create New Study Set'}</h1>
                         <button onclick="saveStudySet()" class="bg-qBlue hover:bg-blue-700 text-white font-extrabold px-6 py-2.5 rounded-xl text-sm transition shadow-md">Save Set</button>
                     </div>
@@ -477,6 +655,9 @@
 
                     <div class="flex gap-2">
                         <button onclick="document.getElementById('creator-import-box').classList.toggle('hidden')" class="text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 px-4 py-2 rounded-xl transition">📥 Import Data</button>
+                        <select onchange="sortEditor(this.value); this.value = ''" class="text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 px-3 py-2 rounded-xl outline-none transition">
+                            <option value="">↕ Sort cards…</option><option value="term-az">Term A–Z</option><option value="term-za">Term Z–A</option><option value="def-az">Definition A–Z</option><option value="def-za">Definition Z–A</option><option value="starred">Starred first</option><option value="reverse">Reverse order</option><option value="shuffle">Shuffle</option>
+                        </select>
                     </div>
 
                     <div id="creator-import-box" class="hidden bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 space-y-3 shadow-sm">
@@ -500,7 +681,7 @@
             `;
         }
 
-        function initCreatorForm(setId) {
+        function initCreatorForm(setId, folderId) {
             const db = getDB();
             const folderSel = document.getElementById('set-folder');
             folderSel.innerHTML = `<option value="">(No Folder)</option>` + db.folders.map(f => `<option value="${f.id}">${escapeHtml(f.title)}</option>`).join('');
@@ -517,6 +698,7 @@
                     }));
                 }
             } else {
+                if (folderId) folderSel.value = folderId;
                 editorTerms = [
                     { id: 't_' + Math.random(), term: '', definition: '', image: '', imageSide: 'back', starred: false },
                     { id: 't_' + Math.random(), term: '', definition: '', image: '', imageSide: 'back', starred: false }
@@ -528,21 +710,26 @@
         function renderEditorCards() {
             const container = document.getElementById('editor-terms-list');
             container.innerHTML = editorTerms.map((item, idx) => `
-                <div class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 space-y-4 shadow-sm relative group">
+                <div data-card-id="${escapeHtml(item.id)}" ondragstart="cardDragStart(event, '${item.id}')" ondragover="cardDragOver(event)" ondrop="cardDrop(event, '${item.id}')" ondragend="cardDragEnd(event)" class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 space-y-4 shadow-sm relative group">
                     <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-3">
-                        <span class="text-xs font-bold text-slate-400 font-mono">${idx + 1}</span>
-                        <button onclick="removeEditorCard('${item.id}')" class="text-slate-400 hover:text-red-500 text-sm">🗑️</button>
+                        <div class="flex items-center gap-2"><span onmousedown="enableCardDrag(this)" title="Drag to reorder" class="cursor-grab text-slate-400 hover:text-qBlue px-1">⠿</span><span class="text-xs font-bold text-slate-400 font-mono">${idx + 1}</span></div>
+                        <div class="flex items-center gap-1">
+                            <button onclick="toggleEditorStar('${item.id}', this)" class="px-1.5 hover:scale-110 transition" title="Star this card">${item.starred ? '⭐' : '☆'}</button>
+                            <button onclick="moveEditorCard('${item.id}', -1)" ${idx === 0 ? 'disabled' : ''} class="px-1.5 text-slate-400 hover:text-qBlue disabled:opacity-30" title="Move up">▲</button>
+                            <button onclick="moveEditorCard('${item.id}', 1)" ${idx === editorTerms.length - 1 ? 'disabled' : ''} class="px-1.5 text-slate-400 hover:text-qBlue disabled:opacity-30" title="Move down">▼</button>
+                            <button onclick="removeEditorCard('${item.id}')" class="text-slate-400 hover:text-red-500 text-sm">🗑️</button>
+                        </div>
                     </div>
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div class="space-y-1 relative">
+                        <div class="space-y-1 relative sug-wrap">
                             <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Term</label>
-                            <textarea rows="2" oninput="updateEditorTerm('${item.id}', 'term', this.value); handleSuggestions(this, 'term', '${item.id}')" placeholder="Enter term" class="w-full bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark rounded-xl p-3 text-sm outline-none resize-none">${escapeHtml(item.term)}</textarea>
-                            <div id="sug-term-${item.id}" class="absolute z-20 left-0 right-0 top-full bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-xl shadow-lg hidden overflow-hidden"></div>
+                            <textarea id="ed-term-${item.id}" rows="2" oninput="updateEditorTerm('${item.id}', 'term', this.value); termSuggest('${item.id}')" onblur="dictPrefetch('${item.id}')" placeholder="Enter term" class="w-full bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark rounded-xl p-3 text-sm outline-none resize-none">${escapeHtml(item.term)}</textarea>
+                            <div id="sug-term-${item.id}" class="absolute z-20 left-0 right-0 top-full bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-xl shadow-lg hidden max-h-72 overflow-y-auto sug-box"></div>
                         </div>
-                        <div class="space-y-1 relative">
-                            <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Definition</label>
-                            <textarea rows="2" oninput="updateEditorTerm('${item.id}', 'definition', this.value); handleSuggestions(this, 'def', '${item.id}')" placeholder="Enter definition" class="w-full bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark rounded-xl p-3 text-sm outline-none resize-none">${escapeHtml(item.definition)}</textarea>
-                            <div id="sug-def-${item.id}" class="absolute z-20 left-0 right-0 top-full bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-xl shadow-lg hidden overflow-hidden"></div>
+                        <div class="space-y-1 relative sug-wrap">
+                            <div class="flex items-center justify-between"><label class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Definition</label><button type="button" onclick="defSuggest('${item.id}', true)" class="text-[10px] font-bold text-qBlue hover:underline">📖 Suggest</button></div>
+                            <textarea id="ed-def-${item.id}" rows="2" oninput="updateEditorTerm('${item.id}', 'definition', this.value); defSuggestSoon('${item.id}')" onfocus="defSuggest('${item.id}', false)" placeholder="Enter definition" class="w-full bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark rounded-xl p-3 text-sm outline-none resize-none">${escapeHtml(item.definition)}</textarea>
+                            <div id="sug-def-${item.id}" class="absolute z-20 left-0 right-0 top-full bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-xl shadow-lg hidden max-h-72 overflow-y-auto sug-box"></div>
                         </div>
                     </div>
                     <div class="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -564,43 +751,175 @@
             `).join('');
         }
 
-        function handleSuggestions(el, type, id) {
-            const query = el.value.trim().toLowerCase();
-            const box = document.getElementById(`sug-${type}-${id}`);
-            if (!box) return;
-            if (query.length < 2) {
-                box.classList.add('hidden');
-                return;
-            }
-            const db = getDB();
-            let matches = [];
-            db.sets.forEach(s => {
-                s.terms.forEach(t => {
-                    const val = type === 'term' ? t.term : t.definition;
-                    if (val.toLowerCase().includes(query) && !matches.includes(val)) {
-                        matches.push(val);
-                    }
-                });
-            });
-            matches = matches.slice(0, 3);
-            if (matches.length === 0) {
-                box.classList.add('hidden');
-                return;
-            }
-            box.innerHTML = matches.map(m => `
-                <div onclick="applySuggestion('${id}', '${type}', \`${escapeHtml(m)}\`)" class="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-xs font-semibold truncate">
-                    ${escapeHtml(m)}
-                </div>
-            `).join('');
-            box.classList.remove('hidden');
+        // ----- Rearranging cards -----
+        let dragId = null;
+        function enableCardDrag(h) { const c = h.closest('[data-card-id]'); if (c) c.setAttribute('draggable', 'true'); }
+        function cardDragStart(e, id) {
+            if (e.currentTarget.getAttribute('draggable') !== 'true') return;
+            dragId = id; e.dataTransfer.effectAllowed = 'move';
+            try { e.dataTransfer.setData('text/plain', id); } catch (x) {}
         }
-
-        function applySuggestion(id, type, value) {
-            const field = type === 'term' ? 'term' : 'definition';
-            updateEditorTerm(id, field, value);
+        function cardDragOver(e) {
+            if (!dragId) return;
+            e.preventDefault();
+            document.querySelectorAll('[data-card-id]').forEach(c => c.style.boxShadow = '');
+            const r = e.currentTarget.getBoundingClientRect();
+            e.currentTarget.style.boxShadow = e.clientY > r.top + r.height / 2 ? '0 6px 0 0 #4255ff' : '0 -6px 0 0 #4255ff';
+        }
+        function cardDrop(e, tid) {
+            if (!dragId) return;
+            e.preventDefault();
+            const r = e.currentTarget.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2, fid = dragId;
+            dragId = null;
+            if (fid === tid) { renderEditorCards(); return; }
+            const i = editorTerms.findIndex(t => t.id === fid); if (i < 0) return;
+            const [it] = editorTerms.splice(i, 1);
+            let j = editorTerms.findIndex(t => t.id === tid);
+            if (j < 0) j = editorTerms.length; else if (after) j++;
+            editorTerms.splice(j, 0, it);
             renderEditorCards();
         }
+        function cardDragEnd() { dragId = null; document.querySelectorAll('[data-card-id]').forEach(c => { c.style.boxShadow = ''; c.setAttribute('draggable', 'false'); }); }
+        function moveEditorCard(id, d) {
+            const i = editorTerms.findIndex(t => t.id === id), j = i + d;
+            if (i < 0 || j < 0 || j >= editorTerms.length) return;
+            [editorTerms[i], editorTerms[j]] = [editorTerms[j], editorTerms[i]];
+            renderEditorCards();
+            const el = [...document.querySelectorAll('[data-card-id]')].find(c => c.dataset.cardId === id);
+            if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        document.addEventListener('mouseup', () => document.querySelectorAll('[data-card-id][draggable="true"]').forEach(c => c.setAttribute('draggable', 'false')));
 
+        // ----- Suggestions: your other sets + a real dictionary (dictionaryapi.dev) -----
+        const dictCache = new Map(), sugTok = {}, sugStore = {};
+        let sugTimer;
+        document.addEventListener('click', e => { if (!e.target.closest('.sug-wrap')) document.querySelectorAll('.sug-box').forEach(b => b.classList.add('hidden')); });
+        function sugHead(t) { return `<div class="px-3 pt-2 text-[10px] font-black uppercase tracking-wider text-slate-400">${t}</div>`; }
+        function sugRow(i, id, kind, main, sub, pos) {
+            return `<div onmousedown="event.preventDefault()" onclick="pickSug('${id}', '${kind}', ${i})" class="px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"><div class="text-xs font-semibold">${pos ? `<i class="text-qBlue">${escapeHtml(pos)}</i> ` : ''}${escapeHtml(main)}</div>${sub ? `<div class="text-[10px] text-slate-400 truncate">${escapeHtml(sub)}</div>` : ''}</div>`;
+        }
+        function pickSug(id, kind, i) {
+            const m = (sugStore[kind + id] || [])[i]; if (!m) return;
+            const T = document.getElementById('ed-term-' + id), D = document.getElementById('ed-def-' + id);
+            if (kind === 'term') {
+                T.value = m.term; updateEditorTerm(id, 'term', m.term);
+                if (!D.value.trim() && m.def) { D.value = m.def; updateEditorTerm(id, 'definition', m.def); }
+            } else { D.value = m.text; updateEditorTerm(id, 'definition', m.text); }
+            document.getElementById('sug-' + kind + '-' + id).classList.add('hidden');
+        }
+        function termSuggest(id) {
+            const q = document.getElementById('ed-term-' + id).value.trim().toLowerCase(), box = document.getElementById('sug-term-' + id);
+            if (!box) return;
+            if (q.length < 2) { box.classList.add('hidden'); return; }
+            const seen = new Set(), l = [];
+            getDB().sets.forEach(s => { if (s.id === currentEditingSetId) return; s.terms.forEach(t => {
+                const k = (t.term || '').toLowerCase() + '|' + (t.definition || '').toLowerCase();
+                if (t.term && t.term.toLowerCase().includes(q) && !seen.has(k)) { seen.add(k); l.push({ term: t.term, def: t.definition || '' }); }
+            }); });
+            const list = l.slice(0, 4); sugStore['term' + id] = list;
+            if (!list.length) { box.classList.add('hidden'); return; }
+            box.innerHTML = sugHead('From your sets') + list.map((m, i) => sugRow(i, id, 'term', m.term, m.def)).join('');
+            box.classList.remove('hidden');
+        }
+        async function dictLookup(term) {
+            const k = term.trim().toLowerCase();
+            if (dictCache.has(k)) return dictCache.get(k);
+            const out = { items: [], err: false }, c = new AbortController(), tm = setTimeout(() => c.abort(), 7000);
+            try {
+                const r = await fetch('https://api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(k), { signal: c.signal });
+                if (r.ok) {
+                    const f = [], s = [];
+                    (await r.json()).forEach(e => (e.meanings || []).forEach(m => {
+                        const d = m.definitions || [];
+                        if (d[0]) f.push({ text: d[0].definition, pos: m.partOfSpeech });
+                        if (d[1]) s.push({ text: d[1].definition, pos: m.partOfSpeech });
+                    }));
+                    out.items = f.concat(s).slice(0, 6);
+                } else if (r.status !== 404) out.err = true;
+            } catch (e) { out.err = true; }
+            clearTimeout(tm);
+            if (out.items.length < 2) {
+                const c2 = new AbortController(), t2 = setTimeout(() => c2.abort(), 7000);
+                try {
+                    const r = await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(term.trim().replace(/ /g, '_')), { signal: c2.signal });
+                    if (r.ok) {
+                        const j = await r.json();
+                        if (j && j.type === 'standard' && j.extract) {
+                            const s = j.extract.replace(/\s+/g, ' ').trim(), sent = s.match(/[^.!?]+[.!?]+(?:\s|$)/g) || [s];
+                            let o = ''; for (const x of sent) { if ((o + x).length > 260) break; o += x; }
+                            out.items.push({ text: (o || s.slice(0, 260) + '…').trim(), pos: '', src: 'Wikipedia' });
+                        }
+                    }
+                } catch (e) {}
+                clearTimeout(t2);
+            }
+            if (out.items.length) out.err = false;
+            if (!out.err) dictCache.set(k, out);
+            return out;
+        }
+        function dictPrefetch(id) { const T = document.getElementById('ed-term-' + id); if (T && T.value.trim().length >= 2) dictLookup(T.value); }
+        function defSuggestSoon(id) { clearTimeout(sugTimer); sugTimer = setTimeout(() => defSuggest(id, false), 250); }
+        async function defSuggest(id, force) {
+            const T = document.getElementById('ed-term-' + id), D = document.getElementById('ed-def-' + id), box = document.getElementById('sug-def-' + id);
+            if (!T || !D || !box) return;
+            const term = T.value.trim(), tk = term.toLowerCase(), typed = D.value.trim().toLowerCase(), tok = sugTok[id] = (sugTok[id] || 0) + 1;
+            const seen = new Set(), loc = [];
+            getDB().sets.forEach(s => { if (s.id === currentEditingSetId) return; s.terms.forEach(t => {
+                const d = (t.definition || '').trim(), dl = d.toLowerCase();
+                if (!d || dl === typed || seen.has(dl)) return;
+                if ((tk && (t.term || '').trim().toLowerCase() === tk) || (typed.length >= 2 && dl.includes(typed))) { seen.add(dl); loc.push({ text: d, sub: s.title }); }
+            }); });
+            const L = loc.slice(0, 3), want = term.length >= 2 && (force || !typed);
+            const draw = dict => {
+                if (sugTok[id] !== tok) return;
+                const items = dict && dict.items ? dict.items : [];
+                sugStore['def' + id] = L.concat(items);
+                let h = L.length ? sugHead('From your sets') + L.map((m, i) => sugRow(i, id, 'def', m.text, m.sub)).join('') : '';
+                if (dict === 'load') h += sugHead('📖 Dictionary') + `<div class="px-3 py-2 text-xs text-slate-400">Looking up “${escapeHtml(term)}”…</div>`;
+                else if (dict) h += sugHead('📖 Dictionary & Wikipedia') + (items.length ? items.map((m, j) => sugRow(L.length + j, id, 'def', m.text, m.src || 'dictionaryapi.dev', m.pos)).join('') : `<div class="px-3 py-2 text-xs text-slate-400">${dict.err ? 'Could not reach the dictionary.' : 'No dictionary result. Try the singular form, or write your own.'}</div>`);
+                if (!h) { box.classList.add('hidden'); return; }
+                box.innerHTML = h; box.classList.remove('hidden');
+            };
+            if (!want) { draw(null); return; }
+            draw('load');
+            draw(await dictLookup(term));
+        }
+
+        function sortEditor(mode) {
+            if (!mode) return;
+            const c = (f, d) => (x, y) => {
+                const a = (x[f] || '').trim(), b = (y[f] || '').trim();
+                if (!a || !b) return a ? -1 : (b ? 1 : 0);   // blanks last
+                return d * a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+            };
+            if (mode === 'term-az') editorTerms.sort(c('term', 1));
+            else if (mode === 'term-za') editorTerms.sort(c('term', -1));
+            else if (mode === 'def-az') editorTerms.sort(c('definition', 1));
+            else if (mode === 'def-za') editorTerms.sort(c('definition', -1));
+            else if (mode === 'starred') editorTerms.sort((x, y) => (y.starred ? 1 : 0) - (x.starred ? 1 : 0));
+            else if (mode === 'reverse') editorTerms.reverse();
+            else if (mode === 'shuffle') shuffleArr(editorTerms);
+            renderEditorCards();
+        }
+        function toggleEditorStar(id, btn) {
+            const it = editorTerms.find(t => t.id === id); if (!it) return;
+            it.starred = !it.starred; btn.textContent = it.starred ? '⭐' : '☆';
+        }
+        function toggleStar(setId, tid, btn) {
+            const d = getDB(), s = d.sets.find(x => x.id === setId), t = s && s.terms.find(x => x.id === tid);
+            if (!t) return;
+            t.starred = !t.starred; saveDB(d); btn.textContent = t.starred ? '⭐' : '☆';
+        }
+        function renameFolderPrompt(id) {
+            const f = getDB().folders.find(x => x.id === id); if (!f) return;
+            const inFolder = window.router.currentView === 'folder';
+            showModal('Rename Folder', 'Enter a new title.', () => {
+                const v = document.getElementById('rename-folder-input').value.trim(); if (!v) return;
+                const d = getDB(), x = d.folders.find(y => y.id === id);
+                if (x) { x.title = v.slice(0, 100); saveDB(d); }
+                window.router.navigate(inFolder ? 'folder' : 'folders', inFolder ? { folderId: id } : {});
+            }, `<input id="rename-folder-input" value="${escapeHtml(f.title)}" class="w-full bg-slate-100 dark:bg-slate-800 p-3 rounded-xl text-xs outline-none select-text">`);
+        }
         function addEditorCard() {
             editorTerms.push({ id: 't_' + Math.random(), term: '', definition: '', image: '', imageSide: 'back', starred: false });
             renderEditorCards();
@@ -730,16 +1049,19 @@
                         <div class="space-y-2">
                             <button onclick="window.router.navigate('library')" class="text-xs font-bold text-qBlue uppercase tracking-wider hover:underline">&larr; Back to Library</button>
                             <h1 class="text-3xl font-black">${escapeHtml(set.title)}</h1>
+                            ${db.folders.some(f => f.id === set.folderId) ? `<button onclick="window.router.navigate('folder', {folderId: '${set.folderId}'})" class="text-xs font-bold text-slate-400 hover:text-qBlue">📁 ${escapeHtml(getFolderName(set.folderId))}</button>` : ''}
                             <p class="text-sm text-slate-500 dark:text-slate-400">${escapeHtml(set.description || 'No description provided.')}</p>
                             ${set.author ? `<p class="text-xs font-bold text-qBlue">by ${escapeHtml(set.author)}</p>` : ''}
                         </div>
                         <div class="flex gap-2">
                             <button onclick="window.router.navigate('creator', {setId: '${set.id}'})" class="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 font-bold px-4 py-2.5 rounded-xl text-xs transition">✏️ Edit</button>
                             <button onclick="shareSetCode('${set.id}')" class="bg-qBlue text-white font-bold px-4 py-2.5 rounded-xl text-xs transition shadow-sm">🔗 Share</button>
+                            <button onclick="window.router.navigate('merge', {preselect: ['${set.id}']})" class="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 font-bold px-4 py-2.5 rounded-xl text-xs transition">🔀 Merge</button>
                             ${String(set.id).startsWith('gist_') ? `<button onclick="refreshLinkedSet('${set.id}')" class="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 font-bold px-4 py-2.5 rounded-xl text-xs transition">↻ Update</button>` : ''}
                         </div>
                     </div>
 
+                    ${progressBar(set)}
                     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         <div onclick="window.router.navigate('flashcards', {setId: '${set.id}'})" class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 cursor-pointer hover:shadow-lg transition group">
                             <div class="text-2xl mb-3">🎴</div>
@@ -787,6 +1109,7 @@
                                         <div class="font-bold text-sm">${escapeHtml(t.term)}</div>
                                         <div class="text-sm text-slate-600 dark:text-slate-300">${escapeHtml(t.definition)}</div>
                                     </div>
+                                    <button onclick="toggleStar('${set.id}', '${t.id}', this)" class="text-lg shrink-0 hover:scale-110 transition" title="Star this term">${t.starred ? '⭐' : '☆'}</button>
                                     ${t.image ? `<img src="${t.image}" class="h-12 w-16 object-cover rounded-xl border border-qBorderLight dark:border-qBorderDark">` : ''}
                                 </div>
                             `).join('')}
@@ -810,6 +1133,7 @@
                         </div>
 
                         <div class="flex items-center gap-3">
+                            <button onclick="toggleFcStarred()" id="fc-star-btn" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark hover:bg-slate-50 dark:hover:bg-slate-800 transition">⭐ Starred</button>
                             <button onclick="toggleFcShuffle()" id="fc-shuffle-btn" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark hover:bg-slate-50 dark:hover:bg-slate-800 transition">🔀 Shuffle</button>
                             <label class="text-xs font-bold flex items-center gap-1 cursor-pointer">
                                 <input type="checkbox" id="fc-swap" onchange="toggleFcSwap()" class="rounded"> Swap Term/Def
@@ -839,13 +1163,11 @@
                     <!-- Mode Control Action Bars -->
                     <div id="fc-actions-review" class="flex items-center justify-between w-full px-4 gap-2">
                         <button onclick="navigateFc(-1)" class="flex-1 py-3 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold rounded-2xl shadow-sm hover:bg-slate-200 dark:hover:bg-slate-700">← Previous</button>
-                        <button onclick="speakCurrentCard()" class="px-4 py-3 bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark font-bold rounded-2xl shadow-sm hover:bg-slate-50">🔊 Read</button>
                         <button onclick="navigateFc(1)" class="flex-1 py-3 bg-qBlue text-white font-bold rounded-2xl shadow-sm hover:bg-blue-700">Next →</button>
                     </div>
 
                     <div id="fc-actions-assess" class="hidden flex items-center justify-between w-full px-4 gap-2">
                         <button onclick="markFcCard(false)" class="flex-1 py-3 bg-red-100 dark:bg-red-950/40 text-red-600 font-bold rounded-2xl shadow-sm hover:bg-red-200">❌ Don't Know</button>
-                        <button onclick="speakCurrentCard()" class="px-4 py-3 bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark font-bold rounded-2xl shadow-sm hover:bg-slate-50">🔊 Read</button>
                         <button onclick="markFcCard(true)" class="flex-1 py-3 bg-green-100 dark:bg-green-950/40 text-green-600 font-bold rounded-2xl shadow-sm hover:bg-green-200">✅ Know</button>
                     </div>
                 </div>
@@ -863,9 +1185,23 @@
             fcState.flipped = false;
             fcState.swapRoles = false;
             fcState.mode = 'review';
-            fcState.isShuffled = false;
-
-            setFcMode('review');
+            fcState.isShuffled = false; fcState.starOnly = false;
+            const sv = loadProgress(set, 'flashcards');
+            let ok = false, fl = false;
+            if (sv && Array.isArray(sv.ids)) {
+                const m = new Map(set.terms.map(t => [t.id, t])), cs = sv.ids.map(i => m.get(i)).filter(Boolean);
+                if (cs.length) {
+                    ok = true; fcState.cards = cs; fl = !!sv.flipped;
+                    fcState.index = Math.min(Math.max(0, sv.index | 0), cs.length - 1);
+                    fcState.swapRoles = !!sv.swap; fcState.isShuffled = !!sv.shuf;
+                    showToast('Resumed where you left off ✓');
+                }
+            }
+            const sw = document.getElementById('fc-swap'); if (sw) sw.checked = fcState.swapRoles;
+            const sb = document.getElementById('fc-shuffle-btn');
+            if (sb && fcState.isShuffled) { sb.innerText = '↩️ Original Order'; sb.classList.add('bg-qBlue', 'text-white'); }
+            setFcMode(ok && sv.mode === 'assess' ? 'assess' : 'review');
+            fcState.flipped = fl;
             updateFlashcardUI();
 
             window.onkeydown = function(e) {
@@ -905,6 +1241,14 @@
             updateFlashcardUI();
         }
 
+        function toggleFcStarred() {
+            const f = fcState, on = !f.starOnly, base = on ? f.set.terms.filter(t => t.starred) : f.set.terms.slice();
+            if (!base.length) { showToast('No starred terms yet. Star terms on the set page.', true); return; }
+            f.starOnly = on; f.originalCards = base; f.cards = f.isShuffled ? shuffleArr(base.slice()) : base.slice();
+            f.index = 0; f.flipped = false;
+            const b = document.getElementById('fc-star-btn'); b.classList.toggle('bg-qBlue', on); b.classList.toggle('text-white', on);
+            updateFlashcardUI();
+        }
         function toggleFcShuffle() {
             fcState.isShuffled = !fcState.isShuffled;
             const btn = document.getElementById('fc-shuffle-btn');
@@ -955,7 +1299,13 @@
             updateFlashcardUI();
         }
 
-        function updateFlashcardUI() {
+        function saveFcProgress() {
+            const f = fcState; if (!f.set) return;
+            if (!f.cards.length || (f.cards.length === f.originalCards.length && f.index === 0)) { clearProgress(f.set.id, 'flashcards'); return; }
+            saveProgress(f.set, 'flashcards', { ids: f.cards.map(c => c.id), index: f.index, swap: f.swapRoles, shuf: f.isShuffled, mode: f.mode, flipped: f.flipped });
+        }
+        function updateFlashcardUI() { renderFcCard(); saveFcProgress(); }
+        function renderFcCard() {
             const inner = document.getElementById('fc-inner');
             if (fcState.cards.length === 0) {
                 document.getElementById('fc-front').innerText = "Session Complete!";
@@ -998,95 +1348,170 @@
             updateFlashcardUI();
         }
 
-        function speakCurrentCard() {
-            if (fcState.cards.length === 0) return;
-            const c = fcState.cards[fcState.index];
-            const termText = fcState.swapRoles ? c.definition : c.term;
-            const defText = fcState.swapRoles ? c.term : c.definition;
-            const text = fcState.flipped ? defText : termText;
-            const utterance = new SpeechSynthesisUtterance(text);
-            window.speechSynthesis.speak(utterance);
-        }
-
-        let learnState = { set: null, queue: [] };
+        const LD = { answerWith: 'definition', type: 'mc', choices: 4, mastery: 1, shuffle: true, auto: false, starred: false };
+        let learnState = { set: null, prefs: LD, view: 'opts', poolIds: [], queue: [], counts: {}, stats: { c: 0, w: 0 }, missed: {}, cur: null, ans: null, active: false };
 
         function renderLearn(setId) {
             return `
                 <div class="max-w-2xl mx-auto space-y-6 pb-16">
                     <div class="flex justify-between items-center bg-white dark:bg-[#181632] px-6 py-4 rounded-2xl border border-qBorderLight dark:border-qBorderDark shadow-sm">
                         <button onclick="window.router.navigate('study', {setId: '${setId}'})" class="text-xs font-bold text-qBlue uppercase tracking-wider hover:underline">&larr; Back</button>
-                        <span id="learn-progress" class="text-sm font-bold font-mono">Progress: 0%</span>
+                        <div class="flex items-center gap-3">
+                            <button onclick="learnOpts()" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark hover:bg-slate-50 dark:hover:bg-slate-800">⚙️ Options</button>
+                            <span id="learn-progress" class="text-sm font-bold font-mono">Progress: 0%</span>
+                        </div>
                     </div>
                     <div id="learn-container" class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-8 shadow-sm space-y-6"></div>
                 </div>
             `;
         }
 
-        function initLearnEngine(setId) {
-            const db = getDB();
-            const set = db.sets.find(s => s.id === setId);
+        function initLearnEngine(setId, fresh) {
+            const set = getDB().sets.find(s => s.id === setId);
             if (!set || set.terms.length === 0) return;
-            learnState.set = set;
-            learnState.queue = [...set.terms].sort(() => Math.random() - 0.5);
-            nextLearnQ();
-        }
-
-        function nextLearnQ() {
-            if (learnState.queue.length === 0) {
-                document.getElementById('learn-container').innerHTML = `
-                    <div class="text-center py-12 space-y-4">
-                        <div class="text-5xl">🏆</div>
-                        <h2 class="text-2xl font-black">Learn Session Complete!</h2>
-                        <button onclick="window.router.navigate('study', {setId: '${learnState.set.id}'})" class="bg-qBlue text-white font-bold px-6 py-3 rounded-2xl text-sm">Return to Set</button>
-                    </div>
-                `;
-                document.getElementById('learn-progress').innerText = `Progress: 100%`;
+            learnState = { set, prefs: Object.assign({}, LD, getSettings().learnPrefs || {}), view: 'opts', poolIds: [], queue: [], counts: {}, stats: { c: 0, w: 0 }, missed: {}, cur: null, ans: null, active: false };
+            const sv = fresh ? null : loadProgress(set, 'learn'), ids = new Set(set.terms.map(t => t.id));
+            if (sv && Array.isArray(sv.queue) && sv.queue.length && Array.isArray(sv.poolIds) && sv.queue.every(i => ids.has(i)) && sv.cur && sv.cur.id === sv.queue[0] && (sv.cur.opts || []).every(i => ids.has(i))) {
+                Object.assign(learnState, { prefs: Object.assign({}, LD, sv.prefs), poolIds: sv.poolIds.filter(i => ids.has(i)), queue: sv.queue, counts: sv.counts || {}, stats: sv.stats || { c: 0, w: 0 }, missed: sv.missed || {}, cur: sv.cur, ans: sv.ans || null, view: 'q', active: true });
+                learnPct(); learnRender(); showToast('Resumed where you left off ✓');
                 return;
             }
-
-            const current = learnState.queue[0];
-            const total = learnState.set.terms.length;
-            const pct = Math.round(((total - learnState.queue.length) / total) * 100);
-            document.getElementById('learn-progress').innerText = `Progress: ${pct}%`;
-
-            const distractors = learnState.set.terms.filter(t => t.id !== current.id).sort(() => Math.random() - 0.5).slice(0, 3);
-            const options = [current, ...distractors].sort(() => Math.random() - 0.5);
-
-            document.getElementById('learn-container').innerHTML = `
-                <div>
-                    <span class="text-xs font-bold uppercase tracking-wider text-slate-400">Choose the correct definition</span>
-                    <h3 class="text-xl font-black mt-2 mb-6">${escapeHtml(current.term)}</h3>
-                    <div class="space-y-3">
-                        ${options.map(opt => `
-                            <button onclick="checkLearnAns('${opt.id}', '${current.id}')" class="w-full text-left p-4 rounded-2xl border border-qBorderLight dark:border-qBorderDark hover:border-qBlue hover:bg-blue-50 dark:hover:bg-slate-800 text-sm font-semibold transition">
-                                ${escapeHtml(opt.definition)}
-                            </button>
-                        `).join('')}
-                    </div>
-                </div>
-            `;
+            learnOpts();
         }
 
-        function checkLearnAns(selectedId, correctId) {
-            const container = document.getElementById('learn-container');
-            if (selectedId === correctId) {
-                playSound('success');
-                container.innerHTML += `
-                    <div class="mt-4 p-4 bg-green-50 dark:bg-green-950/40 text-qGreen rounded-2xl font-bold text-sm flex justify-between items-center">
-                        <span>Correct!</span>
-                        <button onclick="learnState.queue.shift(); nextLearnQ();" class="bg-qGreen text-white px-4 py-2 rounded-xl text-xs">Continue &rarr;</button>
-                    </div>
-                `;
+        function learnOpts() {
+            const s = learnState; if (!s.set) return;
+            s.back = s.active && s.view === 'q'; s.view = 'opts';
+            const p = s.prefs;
+            const sel = (id, o, v) => `<select id="${id}" class="bg-slate-100 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark rounded-xl px-3 py-2 text-sm outline-none">${o.map(x => `<option value="${x[0]}" ${String(x[0]) === String(v) ? 'selected' : ''}>${x[1]}</option>`).join('')}</select>`;
+            const row = (l, c) => `<label class="flex items-center justify-between gap-4 text-sm font-semibold"><span>${l}</span>${c}</label>`;
+            const chk = (id, v) => `<input type="checkbox" id="${id}" ${v ? 'checked' : ''} class="rounded">`;
+            document.getElementById('learn-container').innerHTML = `<div class="space-y-4"><h2 class="text-xl font-black">Learn options</h2>`
+                + row('Answer with', sel('lo-with', [['definition', 'Definitions (see the term)'], ['term', 'Terms (see the definition)'], ['both', 'Both (mixed)']], p.answerWith))
+                + row('Question type', sel('lo-type', [['mc', 'Multiple choice'], ['written', 'Written'], ['mixed', 'Mixed']], p.type))
+                + row('Choices per question', sel('lo-choices', [2, 3, 4, 5, 6].map(n => [n, n]), p.choices))
+                + row('Correct answers to master a term', sel('lo-mastery', [1, 2, 3].map(n => [n, n]), p.mastery))
+                + row('Starred terms only (' + s.set.terms.filter(t => t.starred).length + ')', chk('lo-starred', p.starred))
+                + row('Shuffle order', chk('lo-shuffle', p.shuffle))
+                + row('Auto-continue after a correct answer', chk('lo-auto', p.auto))
+                + `<div class="flex gap-2 pt-2"><button onclick="learnStart()" class="flex-1 bg-qBlue text-white font-bold py-3 rounded-2xl text-sm">${s.back ? 'Start new session' : 'Start learning'}</button>${s.back ? `<button onclick="learnBack()" class="px-4 bg-slate-100 dark:bg-slate-800 font-bold rounded-2xl text-sm">Back to session</button>` : ''}</div></div>`;
+        }
+        function learnBack() { learnState.view = 'q'; learnRender(); }
+        function learnStart() {
+            const g = id => document.getElementById(id);
+            const p = { answerWith: g('lo-with').value, type: g('lo-type').value, choices: +g('lo-choices').value, mastery: +g('lo-mastery').value, shuffle: g('lo-shuffle').checked, auto: g('lo-auto').checked, starred: g('lo-starred').checked };
+            const st = getSettings(); st.learnPrefs = p; saveSettings(st);
+            learnBegin(p);
+        }
+        function learnBegin(p, only) {
+            const s = learnState;
+            let ids = s.set.terms.map(t => t.id);
+            if (only) ids = ids.filter(i => only.includes(i)); else if (p.starred) ids = s.set.terms.filter(t => t.starred).map(t => t.id);
+            if (!ids.length) { showToast('No starred terms yet. Star terms on the set page.', true); return; }
+            clearProgress(s.set.id, 'learn');
+            Object.assign(s, { prefs: p, view: 'q', active: true, back: false, poolIds: ids.slice(), queue: p.shuffle ? shuffleArr(ids.slice()) : ids.slice(), counts: {}, stats: { c: 0, w: 0 }, missed: {} });
+            learnBuild(); learnPct(); learnRender();
+        }
+        function learnBuild() {
+            const s = learnState, p = s.prefs, id = s.queue[0], t = s.set.terms.find(x => x.id === id);
+            const dir = p.answerWith === 'both' ? (Math.random() < 0.5 ? 't' : 'd') : (p.answerWith === 'term' ? 'd' : 't');   // 't' = see the term, answer the definition
+            const ans = x => (dir === 't' ? x.definition : x.term).trim().toLowerCase(), seen = new Set([ans(t)]);
+            const others = shuffleArr(s.set.terms.filter(x => x.id !== id)).filter(x => { const k = ans(x); if (!k || seen.has(k)) return false; seen.add(k); return true; });
+            let type = p.type === 'mixed' ? (Math.random() < 0.5 ? 'mc' : 'written') : p.type;
+            if (type === 'mc' && !others.length) type = 'written';
+            s.cur = { id, dir, type, opts: type === 'mc' ? shuffleArr([id].concat(others.slice(0, Math.min(p.choices, others.length + 1) - 1).map(x => x.id))) : [] };
+            s.ans = null;
+        }
+        function learnRender() {
+            const s = learnState, c = s.cur, a = s.ans, box = document.getElementById('learn-container');
+            if (!box || !c) return;
+            s.view = 'q';
+            const t = s.set.terms.find(x => x.id === c.id), T = x => c.dir === 't' ? x.definition : x.term, prompt = c.dir === 't' ? t.term : t.definition;
+            const img = t.image && ((c.dir === 't' && t.imageSide === 'front') || (c.dir === 'd' && t.imageSide !== 'front')) ? `<img src="${escapeHtml(t.image)}" class="h-28 rounded-xl object-cover mt-3">` : '';
+            let body;
+            if (c.type === 'mc') {
+                body = `<div class="space-y-3">` + c.opts.map((o, i) => {
+                    const x = s.set.terms.find(y => y.id === o);
+                    let cl = 'border-qBorderLight dark:border-qBorderDark hover:border-qBlue hover:bg-blue-50 dark:hover:bg-slate-800';
+                    if (a) cl = o === c.id ? 'border-qGreen bg-green-50 dark:bg-green-950/40' : (a.pick === o ? 'border-red-500 bg-red-50 dark:bg-red-950/40' : 'border-qBorderLight dark:border-qBorderDark opacity-60');
+                    return `<button ${a ? 'disabled' : ''} onclick="learnPick(${i})" class="w-full text-left p-4 rounded-2xl border ${cl} text-sm font-semibold transition">${escapeHtml(T(x))}</button>`;
+                }).join('') + `</div>`;
             } else {
-                playSound('error');
-                container.innerHTML += `
-                    <div class="mt-4 p-4 bg-red-50 dark:bg-red-950/40 text-qRed rounded-2xl font-bold text-sm flex justify-between items-center">
-                        <span>Incorrect. Review this card.</span>
-                        <button onclick="learnState.queue.push(learnState.queue.shift()); nextLearnQ();" class="bg-red-500 text-white px-4 py-2 rounded-xl text-xs">Continue &rarr;</button>
-                    </div>
-                `;
+                body = `<input id="learn-typed" ${a ? 'disabled' : ''} value="${escapeHtml(a ? a.typed || '' : '')}" onkeydown="if(event.key==='Enter'){event.preventDefault();learnSubmit();}" placeholder="Type your answer…" autocomplete="off" class="w-full bg-slate-50 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark rounded-2xl p-4 text-sm outline-none select-text">${a ? '' : `<button onclick="learnSubmit()" class="mt-3 bg-qBlue text-white font-bold px-5 py-2.5 rounded-xl text-sm">Check</button>`}`;
             }
+            const fb = a ? `<div class="p-4 rounded-2xl ${a.ok ? 'bg-green-50 dark:bg-green-950/40 text-qGreen' : 'bg-red-50 dark:bg-red-950/40 text-qRed'} font-bold text-sm space-y-2">
+                    <div class="flex justify-between items-center gap-2"><span>${a.ok ? (a.over ? 'Marked correct' : 'Correct!') : 'Incorrect'}</span>
+                    <span class="flex gap-2">${!a.ok && c.type === 'written' && !a.skip ? `<button onclick="learnOverride()" class="bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 px-3 py-2 rounded-xl text-xs">I was correct</button>` : ''}<button onclick="learnContinue()" class="${a.ok ? 'bg-qGreen' : 'bg-red-500'} text-white px-4 py-2 rounded-xl text-xs">Continue &rarr;</button></span></div>
+                    ${a.ok ? '' : `<div class="text-xs text-slate-600 dark:text-slate-300">Answer: ${escapeHtml(T(t))}</div>`}</div>`
+                : `<button onclick="learnSkip()" class="text-xs font-semibold text-slate-400 hover:text-qBlue underline">Don't know</button>`;
+            box.innerHTML = `<div class="space-y-5"><span class="text-xs font-bold uppercase tracking-wider text-slate-400">${c.type === 'mc' ? 'Choose' : 'Type'} the ${c.dir === 't' ? 'definition' : 'term'}</span><div><h3 class="text-xl font-black">${escapeHtml(prompt)}</h3>${img}</div>${body}${fb}</div>`;
+            const i = document.getElementById('learn-typed'); if (i && !a) i.focus();
         }
+        function learnRec(ok, x) {
+            const s = learnState; if (s.ans || s.view !== 'q') return;
+            const id = s.cur.id, a = Object.assign({ ok }, x || {});
+            s.ans = a;
+            if (ok) { s.stats.c++; s.counts[id] = (s.counts[id] || 0) + 1; playSound('success'); }
+            else { s.stats.w++; s.missed[id] = (s.missed[id] || 0) + 1; playSound('error'); }
+            learnPct(); learnRender(); saveLearnProgress();
+            if (ok && s.prefs.auto) setTimeout(() => { if (s.ans === a && router.currentView === 'learn') learnContinue(); }, 900);
+        }
+        function learnPick(i) { const c = learnState.cur; learnRec(c.opts[i] === c.id, { pick: c.opts[i] }); }
+        const learnNorm = x => String(x || '').toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+        function learnSubmit() {
+            const s = learnState, i = document.getElementById('learn-typed'); if (!i || s.ans) return;
+            const t = s.set.terms.find(x => x.id === s.cur.id), right = s.cur.dir === 't' ? t.definition : t.term, v = i.value;
+            learnRec((learnNorm(v) !== '' && learnNorm(v) === learnNorm(right)) || v.trim().toLowerCase() === right.trim().toLowerCase(), { typed: v });
+        }
+        function learnSkip() { learnRec(false, { skip: true }); }
+        function learnOverride() {
+            const s = learnState, a = s.ans; if (!a || a.ok) return;
+            const id = s.cur.id; a.ok = true; a.over = true;
+            s.stats.w--; s.stats.c++; s.counts[id] = (s.counts[id] || 0) + 1;
+            if (s.missed[id] > 1) s.missed[id]--; else delete s.missed[id];
+            learnPct(); learnRender(); saveLearnProgress();
+        }
+        function learnContinue() {
+            const s = learnState; if (!s.ans) return;
+            const id = s.queue.shift();
+            if ((s.counts[id] || 0) < s.prefs.mastery) s.queue.push(id);
+            s.ans = null;
+            if (!s.queue.length) { learnDone(); return; }
+            learnBuild(); learnPct(); learnRender(); saveLearnProgress();
+        }
+        function learnPct() {
+            const s = learnState, n = s.poolIds.length * s.prefs.mastery; let g = 0;
+            s.poolIds.forEach(i => g += Math.min(s.counts[i] || 0, s.prefs.mastery));
+            const p = s.view === 'done' ? 100 : (n ? Math.round(g / n * 100) : 0), el = document.getElementById('learn-progress');
+            if (el) el.innerText = 'Progress: ' + p + '%';
+        }
+        function saveLearnProgress() {
+            const s = learnState; if (!s.set || !s.active) return;
+            if (s.stats.c + s.stats.w === 0) { clearProgress(s.set.id, 'learn'); return; }
+            saveProgress(s.set, 'learn', { prefs: s.prefs, poolIds: s.poolIds, queue: s.queue, counts: s.counts, stats: s.stats, missed: s.missed, cur: s.cur, ans: s.ans });
+        }
+        function learnDone() {
+            const s = learnState; s.view = 'done'; s.active = false;
+            clearProgress(s.set.id, 'learn'); learnPct();
+            const miss = Object.keys(s.missed), tot = s.stats.c + s.stats.w;
+            document.getElementById('learn-container').innerHTML = `
+                <div class="text-center py-8 space-y-4">
+                    <div class="text-5xl">🏆</div>
+                    <h2 class="text-2xl font-black">Learn Session Complete!</h2>
+                    <p class="text-sm text-slate-500">${tot ? Math.round(s.stats.c / tot * 100) : 100}% correct · ${tot} answers</p>
+                    <div class="flex flex-wrap justify-center gap-2">
+                        ${miss.length ? `<button onclick="learnBegin(learnState.prefs, Object.keys(learnState.missed))" class="bg-qBlue text-white font-bold px-5 py-3 rounded-2xl text-sm">Practice ${miss.length} missed</button>` : ''}
+                        <button onclick="learnBegin(learnState.prefs)" class="bg-slate-100 dark:bg-slate-800 font-bold px-5 py-3 rounded-2xl text-sm">Restart</button>
+                        <button onclick="window.router.navigate('study', {setId: '${s.set.id}'})" class="bg-slate-100 dark:bg-slate-800 font-bold px-5 py-3 rounded-2xl text-sm">Return to Set</button>
+                    </div>
+                </div>`;
+        }
+        document.addEventListener('keydown', e => {
+            const s = learnState;
+            if (router.currentView !== 'learn' || s.view !== 'q' || !s.cur || (e.target.closest && e.target.closest('input,textarea,select'))) return;
+            if (s.ans) { if (e.key === 'Enter') { e.preventDefault(); learnContinue(); } }
+            else if (s.cur.type === 'mc' && /^[1-6]$/.test(e.key) && +e.key <= s.cur.opts.length) learnPick(+e.key - 1);
+        });
 
         let testState = { set: null, questions: [] };
 
@@ -1106,22 +1531,16 @@
         }
 
         function initTestEngine(setId) {
-            const db = getDB();
-            const set = db.sets.find(s => s.id === setId);
+            const set = getDB().sets.find(s => s.id === setId);
             if (!set || set.terms.length === 0) return;
-            testState.set = set;
-
-            testState.questions = set.terms.map((t, idx) => {
+            testState.set = set; testState.submitted = false;
+            const sv = loadProgress(set, 'test');
+            const ok = sv && Array.isArray(sv.questions) && sv.questions.length && sv.questions.every(q => q && /^q_\d+$/.test(q.id) && typeof q.prompt === 'string' && typeof q.correct === 'string' && Array.isArray(q.options));
+            testState.questions = ok ? sv.questions : set.terms.map((t, idx) => {
                 let distractors = set.terms.filter(x => x.id !== t.id).sort(() => Math.random() - 0.5).slice(0, 3);
                 let options = [t, ...distractors].sort(() => Math.random() - 0.5).map(o => o.definition);
-                return {
-                    id: 'q_' + idx,
-                    prompt: t.term,
-                    correct: t.definition,
-                    options: options
-                };
+                return { id: 'q_' + idx, prompt: t.term, correct: t.definition, options: options };
             });
-
             document.getElementById('test-questions').innerHTML = testState.questions.map((q, idx) => `
                 <div class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 sm:p-8 space-y-4" id="test-card-${idx}">
                     <span class="text-xs font-bold text-slate-400 font-mono">Question ${idx + 1}</span>
@@ -1129,16 +1548,30 @@
                     <div class="space-y-2">
                         ${q.options.map(opt => `
                             <label class="flex items-center gap-3 p-3.5 rounded-xl border border-qBorderLight dark:border-qBorderDark hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer text-sm">
-                                <input type="radio" name="${q.id}" value="${escapeHtml(opt)}">
+                                <input type="radio" name="${q.id}" value="${escapeHtml(opt)}" onchange="saveTestProgress()">
                                 <span>${escapeHtml(opt)}</span>
                             </label>
                         `).join('')}
                     </div>
                 </div>
             `).join('');
+            if (ok) {
+                const a = sv.answers || {};
+                testState.questions.forEach(q => { const r = [...document.querySelectorAll(`input[name="${q.id}"]`)].find(x => x.value === a[q.id]); if (r) r.checked = true; });
+                showToast('Resumed where you left off ✓');
+            }
+        }
+        function saveTestProgress() {
+            const t = testState; if (!t.set || t.submitted) return;
+            const a = {};
+            t.questions.forEach(q => { const s = document.querySelector(`input[name="${q.id}"]:checked`); if (s) a[q.id] = s.value; });
+            if (!Object.keys(a).length) { clearProgress(t.set.id, 'test'); return; }
+            saveProgress(t.set, 'test', { questions: t.questions, answers: a });
         }
 
         function submitTest() {
+            testState.submitted = true;
+            if (testState.set) clearProgress(testState.set.id, 'test');
             let score = 0;
             testState.questions.forEach((q, idx) => {
                 const selected = document.querySelector(`input[name="${q.id}"]:checked`);
@@ -1163,9 +1596,9 @@
                         <button onclick="window.router.navigate('study', {setId: '${setId}'})" class="text-xs font-bold text-qBlue uppercase tracking-wider hover:underline">&larr; Back</button>
                         <div class="flex items-center gap-3 text-xs font-bold">
                             <label class="flex items-center gap-1 cursor-pointer">
-                                <input type="checkbox" id="match-swap" onchange="initMatchEngine('${setId}')"> Swap Roles
+                                <input type="checkbox" id="match-swap" onchange="initMatchEngine('${setId}', true)"> Swap Roles
                             </label>
-                            <select id="match-diff" onchange="initMatchEngine('${setId}')" class="bg-slate-100 dark:bg-slate-800 p-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark outline-none">
+                            <select id="match-diff" onchange="initMatchEngine('${setId}', true)" class="bg-slate-100 dark:bg-slate-800 p-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark outline-none">
                                 <option value="easy">Easy (4 Pairs)</option>
                                 <option value="normal" selected>Normal (6 Pairs)</option>
                                 <option value="hard">Hard (8 Pairs)</option>
@@ -1178,40 +1611,42 @@
             `;
         }
 
-        function initMatchEngine(setId) {
-            const db = getDB();
-            const set = db.sets.find(s => s.id === setId);
+        function initMatchEngine(setId, fresh) {
+            const set = getDB().sets.find(s => s.id === setId);
             if (!set || set.terms.length === 0) return;
             matchState.set = set;
-
-            const swap = document.getElementById('match-swap') ? document.getElementById('match-swap').checked : false;
-            const diff = document.getElementById('match-diff') ? document.getElementById('match-diff').value : 'normal';
-
-            let count = 6;
-            if (diff === 'easy') count = 4;
-            if (diff === 'hard') count = 8;
-
-            const subset = [...set.terms].sort(() => Math.random() - 0.5).slice(0, count);
-            let deck = [];
-            subset.forEach(t => {
-                deck.push({ id: t.id, text: swap ? t.definition : t.term, type: 'term', matched: false });
-                deck.push({ id: t.id, text: swap ? t.term : t.definition, type: 'def', matched: false });
-            });
-            deck.sort(() => Math.random() - 0.5);
-
-            matchState.items = deck;
-            matchState.selected = null;
-            matchState.timer = 0;
-            matchState.playing = true;
-
+            const g = id => document.getElementById(id), sv = fresh ? null : loadProgress(set, 'match');
+            if (sv && Array.isArray(sv.items) && sv.items.length) {
+                g('match-swap').checked = !!sv.swap; g('match-diff').value = sv.diff || 'normal';
+                matchState.items = sv.items; matchState.timer = +sv.timer || 0;
+                showToast('Resumed where you left off ✓');
+            } else {
+                const swap = g('match-swap') ? g('match-swap').checked : false;
+                const diff = g('match-diff') ? g('match-diff').value : 'normal';
+                let count = 6; if (diff === 'easy') count = 4; if (diff === 'hard') count = 8;
+                const subset = [...set.terms].sort(() => Math.random() - 0.5).slice(0, count);
+                let deck = [];
+                subset.forEach(t => {
+                    deck.push({ id: t.id, text: swap ? t.definition : t.term, type: 'term', matched: false });
+                    deck.push({ id: t.id, text: swap ? t.term : t.definition, type: 'def', matched: false });
+                });
+                deck.sort(() => Math.random() - 0.5);
+                matchState.items = deck; matchState.timer = 0;
+            }
+            matchState.selected = null; matchState.playing = true;
             if (matchState.interval) clearInterval(matchState.interval);
             matchState.interval = setInterval(() => {
                 if (!matchState.playing) return;
                 matchState.timer += 0.1;
-                document.getElementById('match-timer').innerText = matchState.timer.toFixed(1) + 's';
+                const el = g('match-timer'); if (el) el.innerText = matchState.timer.toFixed(1) + 's';
             }, 100);
-
             renderMatchBoard();
+        }
+        function saveMatchProgress() {
+            const m = matchState; if (!m.set) return;
+            if (!m.items.some(i => i.matched) || m.items.every(i => i.matched)) { clearProgress(m.set.id, 'match'); return; }
+            const g = id => document.getElementById(id);
+            saveProgress(m.set, 'match', { items: m.items, timer: m.timer, swap: g('match-swap') ? g('match-swap').checked : false, diff: g('match-diff') ? g('match-diff').value : 'normal' });
         }
 
         function renderMatchBoard() {
@@ -1223,7 +1658,7 @@
                 board.innerHTML = `
                     <div class="col-span-full py-16 text-center bg-white dark:bg-[#181632] rounded-3xl border border-qBorderLight dark:border-qBorderDark space-y-4">
                         <h2 class="text-2xl font-black">Finished in ${matchState.timer.toFixed(1)}s!</h2>
-                        <button onclick="initMatchEngine('${matchState.set.id}')" class="bg-qBlue text-white font-bold px-6 py-2.5 rounded-xl text-sm">Play Again</button>
+                        <button onclick="initMatchEngine('${matchState.set.id}', true)" class="bg-qBlue text-white font-bold px-6 py-2.5 rounded-xl text-sm">Play Again</button>
                     </div>
                 `;
                 return;
@@ -1236,7 +1671,8 @@
             `).join('');
         }
 
-        function selectMatchItem(idx) {
+        function selectMatchItem(idx) { selectMatchItemRaw(idx); saveMatchProgress(); }
+        function selectMatchItemRaw(idx) {
             const clicked = matchState.items[idx];
             if (matchState.selected === null) {
                 matchState.selected = idx;
@@ -1260,7 +1696,7 @@
             }
         }
 
-        let blastState = { set: null, activeAsteroids: [], score: 0, interval: null, canvas: null, ctx: null, running: false, swapRoles: false, speedMult: 1 };
+        let blastState = { set: null, activeAsteroids: [], score: 0, interval: null, canvas: null, ctx: null, running: false, swapRoles: false, speedMult: 1, raf: null };
 
         function renderBlast(setId) {
             return `
@@ -1269,9 +1705,9 @@
                         <button onclick="window.router.navigate('study', {setId: '${setId}'})" class="text-xs font-bold text-qBlue uppercase tracking-wider hover:underline">&larr; Back</button>
                         <div class="flex items-center gap-3 text-xs font-bold">
                             <label class="flex items-center gap-1 cursor-pointer">
-                                <input type="checkbox" id="blast-swap" onchange="initBlastEngine('${setId}')"> Swap Prompt/Answer
+                                <input type="checkbox" id="blast-swap" onchange="initBlastEngine('${setId}', true)"> Swap Prompt/Answer
                             </label>
-                            <select id="blast-diff" onchange="initBlastEngine('${setId}')" class="bg-slate-100 dark:bg-slate-800 p-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark outline-none">
+                            <select id="blast-diff" onchange="initBlastEngine('${setId}', true)" class="bg-slate-100 dark:bg-slate-800 p-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark outline-none">
                                 <option value="0.5">Slow</option>
                                 <option value="1" selected>Normal Speed</option>
                                 <option value="1.8">Fast Speed</option>
@@ -1289,11 +1725,14 @@
             `;
         }
 
-        function initBlastEngine(setId) {
+        function initBlastEngine(setId, fresh) {
             const db = getDB();
             const set = db.sets.find(s => s.id === setId);
             if (!set || set.terms.length === 0) return;
 
+            stopBlast();
+            const sv = fresh ? null : loadProgress(set, 'blast');
+            if (sv && Array.isArray(sv.ast)) { document.getElementById('blast-swap').checked = !!sv.swap; document.getElementById('blast-diff').value = String(sv.diff); }
             const swap = document.getElementById('blast-swap') ? document.getElementById('blast-swap').checked : false;
             const diff = document.getElementById('blast-diff') ? parseFloat(document.getElementById('blast-diff').value) : 1;
 
@@ -1303,6 +1742,12 @@
             blastState.running = true;
             blastState.swapRoles = swap;
             blastState.speedMult = diff;
+            if (sv && Array.isArray(sv.ast)) {
+                blastState.score = +sv.score || 0;
+                blastState.activeAsteroids = sv.ast.map(a => ({ id: a.id, prompt: String(a.prompt), target: String(a.target), x: +a.x || 100, y: Math.min(+a.y || 0, 120), speed: +a.speed || 0.5 }));
+                const se = document.getElementById('blast-score'); if (se) se.innerText = 'Score: ' + blastState.score;
+                showToast('Resumed where you left off ✓');
+            }
 
             const canvas = document.getElementById('blast-canvas');
             blastState.canvas = canvas;
@@ -1325,7 +1770,7 @@
                 }
             }, 3000);
 
-            requestAnimationFrame(blastLoop);
+            blastState.raf = requestAnimationFrame(blastLoop);
             setTimeout(() => {
                 const el = document.getElementById('blast-typing-input');
                 if (el) el.focus();
@@ -1360,11 +1805,24 @@
 
                 if (ast.y > 430) {
                     blastState.running = false;
+                    clearProgress(blastState.set.id, 'blast');
                     showModal('Game Over', `Asteroid hit surface! Final Score: ${blastState.score}`, () => window.router.navigate('study', { setId: blastState.set.id }));
                 }
             });
 
-            requestAnimationFrame(blastLoop);
+            blastState.raf = requestAnimationFrame(blastLoop);
+        }
+
+        function stopBlast() {
+            blastState.running = false;
+            if (blastState.interval) { clearInterval(blastState.interval); blastState.interval = null; }
+            if (blastState.raf) { cancelAnimationFrame(blastState.raf); blastState.raf = null; }
+        }
+        function saveBlastProgress() {
+            const b = blastState; if (!b.set) return;
+            if (!b.score) { clearProgress(b.set.id, 'blast'); return; }
+            const d = document.getElementById('blast-diff');
+            saveProgress(b.set, 'blast', { score: b.score, ast: b.activeAsteroids, swap: b.swapRoles, diff: d ? d.value : b.speedMult });
         }
 
         function handleBlastInput(e) {
@@ -1377,6 +1835,7 @@
                     document.getElementById('blast-score').innerText = `Score: ${blastState.score}`;
                     playSound('success');
                     e.target.value = '';
+                    saveBlastProgress();
                 } else {
                     playSound('error');
                 }
@@ -1418,7 +1877,7 @@
                             <label class="flex items-center gap-1 cursor-pointer">
                                 <input type="checkbox" id="blocks-swap" onchange="toggleBlocksSwap('${setId}')"> Swap Mode (Test Term vs Def)
                             </label>
-                            <button onclick="initBlocksEngine('${setId}')" class="bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-lg text-xs font-bold">Restart</button>
+                            <button onclick="initBlocksEngine('${setId}', true)" class="bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-lg text-xs font-bold">Restart</button>
                         </div>
                         <div class="flex items-center gap-4">
                             <span id="blocks-counter" class="text-xs font-bold text-slate-400">Placed: 0/3</span>
@@ -1456,22 +1915,31 @@
             blocksState.swapRoles = document.getElementById('blocks-swap').checked;
         }
 
-        function initBlocksEngine(setId) {
-            const db = getDB();
-            const set = db.sets.find(s => s.id === setId);
+        function initBlocksEngine(setId, fresh) {
+            const set = getDB().sets.find(s => s.id === setId);
             if (!set || set.terms.length === 0) return;
-
-            blocksState.set = set;
-            blocksState.score = 0;
-            blocksState.placedCount = 0;
-            blocksState.selectedShapeIndex = null;
-            blocksState.modalOpen = false;
-            blocksState.swapRoles = document.getElementById('blocks-swap') ? document.getElementById('blocks-swap').checked : false;
-
-            blocksState.grid = Array(8).fill(null).map(() => Array(8).fill(0));
-
-            replenishBlocksDock();
+            blocksState.set = set; blocksState.selectedShapeIndex = null; blocksState.modalOpen = false;
+            const sw = document.getElementById('blocks-swap'), sv = fresh ? null : loadProgress(set, 'blocks');
+            const ok = sv && Array.isArray(sv.grid) && sv.grid.length === 8 && sv.grid.every(r => Array.isArray(r) && r.length === 8) && Array.isArray(sv.dock) && sv.dock.length === 3;
+            if (ok) {
+                blocksState.grid = sv.grid.map(r => r.map(v => v === 1 ? 1 : 0));
+                blocksState.score = +sv.score || 0; blocksState.placedCount = +sv.placed || 0;
+                blocksState.dock = sv.dock.map(i => BLOCK_SHAPES[i] || null);
+                blocksState.swapRoles = !!sv.swap; if (sw) sw.checked = blocksState.swapRoles;
+                showToast('Resumed where you left off ✓');
+            } else {
+                blocksState.score = 0; blocksState.placedCount = 0;
+                blocksState.swapRoles = sw ? sw.checked : false;
+                blocksState.grid = Array(8).fill(null).map(() => Array(8).fill(0));
+                replenishBlocksDock();
+            }
             renderBlocksBoard();
+            if (ok && sv.modal) triggerBlocksQuizCheckpoint();
+        }
+        function saveBlocksProgress() {
+            const b = blocksState; if (!b.set) return;
+            if (!b.placedCount && !b.score) { clearProgress(b.set.id, 'blocks'); return; }
+            saveProgress(b.set, 'blocks', { grid: b.grid, score: b.score, placed: b.placedCount, dock: b.dock.map(s => s ? BLOCK_SHAPES.indexOf(s) : -1), swap: b.swapRoles, modal: b.modalOpen });
         }
 
         function replenishBlocksDock() {
@@ -1592,6 +2060,7 @@
             } else {
                 renderBlocksBoard();
             }
+            saveBlocksProgress();
         }
 
         function clearGridLines() {
@@ -1658,6 +2127,7 @@
                 
                 replenishBlocksDock();
                 renderBlocksBoard();
+                saveBlocksProgress();
             } else {
                 playSound('error');
                 const btn = event.currentTarget;
@@ -1687,7 +2157,7 @@
 
             if (!canPlaceAny) {
                 showModal('Game Over', `No more valid moves remaining! Final Score: ${blocksState.score}`, () => {
-                    initBlocksEngine(blocksState.set.id);
+                    initBlocksEngine(blocksState.set.id, true);
                 });
             }
         }
@@ -1706,25 +2176,31 @@
             `;
         }
 
-        function initMemoryEngine(setId) {
-            const db = getDB();
-            const set = db.sets.find(s => s.id === setId);
+        function initMemoryEngine(setId, fresh) {
+            const set = getDB().sets.find(s => s.id === setId);
             if (!set || set.terms.length === 0) return;
-
-            memoryState.set = set;
-            memoryState.selected = [];
-            memoryState.matched = [];
-
-            const subset = [...set.terms].sort(() => Math.random() - 0.5).slice(0, 6);
-            let deck = [];
-            subset.forEach(t => {
-                deck.push({ id: t.id, text: t.term, uid: Math.random() });
-                deck.push({ id: t.id, text: t.definition, uid: Math.random() });
-            });
-            deck.sort(() => Math.random() - 0.5);
-            memoryState.cards = deck;
-
+            memoryState.set = set; memoryState.selected = [];
+            const sv = fresh ? null : loadProgress(set, 'memory');
+            if (sv && Array.isArray(sv.cards) && sv.cards.length && Array.isArray(sv.matched)) {
+                memoryState.cards = sv.cards; memoryState.matched = sv.matched;
+                showToast('Resumed where you left off ✓');
+            } else {
+                memoryState.matched = [];
+                const subset = [...set.terms].sort(() => Math.random() - 0.5).slice(0, 6);
+                let deck = [];
+                subset.forEach(t => {
+                    deck.push({ id: t.id, text: t.term, uid: Math.random() });
+                    deck.push({ id: t.id, text: t.definition, uid: Math.random() });
+                });
+                deck.sort(() => Math.random() - 0.5);
+                memoryState.cards = deck;
+            }
             renderMemoryBoard();
+        }
+        function saveMemoryProgress() {
+            const m = memoryState; if (!m.set) return;
+            if (!m.matched.length || m.matched.length === m.cards.length) { clearProgress(m.set.id, 'memory'); return; }
+            saveProgress(m.set, 'memory', { cards: m.cards, matched: m.matched });
         }
 
         function renderMemoryBoard() {
@@ -1736,7 +2212,7 @@
                 board.innerHTML = `
                     <div class="col-span-full py-16 text-center bg-white dark:bg-[#181632] rounded-3xl border border-qBorderLight dark:border-qBorderDark space-y-4">
                         <h2 class="text-2xl font-black">Memory Grid Cleared!</h2>
-                        <button onclick="initMemoryEngine('${memoryState.set.id}')" class="bg-qBlue text-white font-bold px-6 py-2.5 rounded-xl text-sm">Play Again</button>
+                        <button onclick="initMemoryEngine('${memoryState.set.id}', true)" class="bg-qBlue text-white font-bold px-6 py-2.5 rounded-xl text-sm">Play Again</button>
                     </div>
                 `;
                 return;
@@ -1763,6 +2239,7 @@
                 const c2 = memoryState.cards[memoryState.selected[1]];
                 if (c1.id === c2.id && c1.uid !== c2.uid) {
                     memoryState.matched.push(c1.uid, c2.uid);
+                    saveMemoryProgress();
                     memoryState.selected = [];
                     playSound('success');
                     renderMemoryBoard();
@@ -2684,6 +3161,14 @@
             handleLinkHash();
             window.addEventListener('hashchange', handleLinkHash);
             document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastSyncAt > 60000) syncLinkedSets(); });
+            Object.assign(SAVERS, { flashcards: saveFcProgress, learn: saveLearnProgress, test: saveTestProgress, match: saveMatchProgress, blast: saveBlastProgress, blocks: saveBlocksProgress, memory: saveMemoryProgress });
+            window.addEventListener('pagehide', persistCurrentView);
+            window.addEventListener('beforeunload', persistCurrentView);
+            const mdl = document.getElementById('custom-modal');
+            mdl.addEventListener('click', e => { if (e.target === mdl) closeModal(); });
+            document.addEventListener('keydown', e => { if (e.key === 'Escape' && !mdl.classList.contains('hidden')) closeModal(); });
+            document.addEventListener('visibilitychange', () => { if (document.hidden) persistCurrentView(); });
+            try { const ids = new Set(getDB().sets.map(s => s.id)), a = progStore(); let ch = false; Object.keys(a).forEach(k => { if (!ids.has(k)) { delete a[k]; ch = true; } }); if (ch) localStorage.setItem(PROG_KEY, JSON.stringify(a)); } catch (e) {}
         });
     </script>
 </body>
