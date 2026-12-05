@@ -9,13 +9,18 @@ A free, single-file flashcard and study app in the style of Quizlet. It runs ent
 FEATURES
 
 Study modes
-- Flashcards: review mode and self-assess mode, shuffle, swap term and definition, starred-only deck.
+- Flashcards: review mode and self-assess mode, shuffle, swap or mix term and definition sides, starred-only deck, star the current card.
 - Learn: multiple choice, written or mixed questions. Choose to answer with definitions, terms or both, set how many correct answers master a term, shuffle, auto-continue, starred-only. Practice missed terms at the end.
-- Test: a multiple-choice exam with instant grading.
+- Test: a multiple-choice exam with instant grading. Answer with definitions, terms or a mix.
 - Match: timed matching game with three difficulties.
 - Blast: asteroid typing game.
 - Block Blast: block puzzle where you answer a question after every three tiles placed.
 - Memory Grid: flip tiles to find term and definition pairs.
+
+Term side options
+- Flashcards, Match, Blast and Block Blast can swap which side is shown, or mix both sides at random.
+- Test can answer with definitions, terms or a mix.
+- Learn can answer with definitions, terms or both.
 
 Progress
 - Every mode saves its progress automatically, including when you leave the page, switch tabs or close the browser.
@@ -25,12 +30,20 @@ Progress
 Sets and folders
 - Create and edit sets with images (upload, paste a URL, or search Wikimedia Commons from inside the editor).
 - Rearrange cards with the up and down buttons or by dragging the handle. Sort cards by term, definition, starred, reversed or shuffled.
-- Star individual cards.
+- Star cards in the editor, on the set page or while you practice.
+- A warning appears if you try to leave the editor with unsaved changes.
 - Suggestions while you type a definition: real dictionary definitions (dictionaryapi.dev), a Wikipedia summary as a fallback, and matching definitions from your other sets.
 - Organize sets into folders. Open, rename, delete and add sets to folders.
 - Merge two or more sets into a new one, with duplicate handling and an optional delete of the originals.
 - Sort the library by oldest, newest, A-Z, Z-A or most terms.
-- Dark mode.
+
+Settings
+- Theme: light, dark or follow your device.
+- Accent color: presets or any custom color.
+- Font, text size, rounded or square corners.
+- Content width and density.
+- Sound effects and reduced motion.
+- Everything applies instantly and is saved on your device.
 
 Sharing, import and export
 - Publish a set as a link through a GitHub gist. The link stays the same when you update the set.
@@ -55,9 +68,9 @@ WHERE YOUR DATA LIVES
 
 Everything is stored in your browser's local storage on the device you use. Nothing is sent to a server unless you publish a set or use the lookup features described below.
 
-- Clearing your browser data deletes your sets. Use "Backup All Data" in the sidebar regularly.
+- Clearing your browser data deletes your sets and settings. Use "Backup All Data" in the sidebar regularly.
 - Sets do not sync between devices on their own. To move sets, use Backup and Import, or publish a set and open its link on the other device.
-- Saved progress is also stored locally, separately from your sets, and is not included in backups.
+- Saved progress and appearance settings are also stored locally. They are not included in backups.
 
 
 SHARING SETUP (OPTIONAL)
@@ -75,7 +88,7 @@ EXTERNAL SERVICES
 
 The app is one HTML file but it needs an internet connection for these:
 
-- cdn.tailwindcss.com: styling. Without a connection the page will not look right.
+- cdn.tailwindcss.com: styling. Without a connection the page will not look right. Your browser console may show a warning about using this in production. It is harmless.
 - api.github.com: publishing and opening shared sets.
 - api.dictionaryapi.dev: definition suggestions. The term you type is sent to this service.
 - en.wikipedia.org: summary fallback for suggestions. The term you type is sent to this service.
@@ -104,6 +117,7 @@ LIMITS
 - Uploaded images are stored inside the set as image data, which uses browser storage quickly and makes a set too large to publish. Use image URLs or the image search for sets you plan to share.
 - Dragging cards to reorder works with a mouse. On touch screens use the up and down buttons.
 - Starred terms are saved locally and are not included in published sets.
+- The page address does not change as you move between sections.
 
 
 BROWSER SUPPORT
