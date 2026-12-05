@@ -75,6 +75,9 @@
             <button onclick="window.router.navigate('account')" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl font-semibold text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition nav-btn" data-view="account">
                 👤 Account
             </button>
+            <button onclick="window.router.navigate('settings')" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl font-semibold text-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition nav-btn" data-view="settings">
+                ⚙️ Settings
+            </button>
         </nav>
 
         <div class="p-4 border-t border-qBorderLight dark:border-qBorderDark space-y-2">
@@ -123,6 +126,7 @@
     <script>
         const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         function playSound(type) {
+            if (getSettings().sound === false) return;
             if (audioCtx.state === 'suspended') audioCtx.resume();
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
@@ -232,8 +236,9 @@
         function toggleDarkMode() {
             const settings = getSettings();
             settings.darkMode = !settings.darkMode;
+            settings.theme = settings.darkMode ? 'dark' : 'light';
             saveSettings(settings);
-            applyTheme(settings.darkMode);
+            applyAppearance();
         }
 
         function applyTheme(isDark) {
@@ -294,12 +299,63 @@
             });
         }
 
+        // ===== Appearance settings =====
+        function applyAppearance() {
+            const s = getSettings(), th = s.theme || (s.darkMode ? 'dark' : 'light');
+            applyTheme(th === 'dark' || (th === 'system' && matchMedia('(prefers-color-scheme: dark)').matches));
+            const a = s.accent || '#4255ff', W = { narrow: [36, 42, 52], standard: null, wide: [56, 64, 72] }[s.width || 'standard'];
+            const F = { small: '14px', normal: '16px', large: '18px' }[s.fontSize || 'normal'];
+            const FF = { serif: 'Georgia, "Times New Roman", serif', mono: 'ui-monospace, Menlo, Consolas, monospace', readable: 'Verdana, Tahoma, sans-serif' }[s.font];
+            let css = `:root{--acc:${a}}.bg-qBlue{background-color:var(--acc)!important}.text-qBlue{color:var(--acc)!important}.border-qBlue,.hover\\:border-qBlue:hover{border-color:var(--acc)!important}.hover\\:text-qBlue:hover{color:var(--acc)!important}.focus\\:ring-qBlue:focus{--tw-ring-color:var(--acc)!important}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline-color:var(--acc)!important}html{font-size:${F}}`;
+            if (FF) css += `body{font-family:${FF}!important}`;
+            if (W) css += `.max-w-2xl{max-width:${W[0]}rem!important}.max-w-3xl{max-width:${W[1]}rem!important}.max-w-4xl{max-width:${W[2]}rem!important}`;
+            if (s.density === 'compact') css += `#app .p-8{padding:1.5rem!important}#app .p-6{padding:1rem!important}#app .space-y-6>:not([hidden])~:not([hidden]){margin-top:1rem!important}#app .gap-4{gap:.75rem!important}`;
+            if (s.corners === 'square') css += `.rounded-3xl,.rounded-2xl{border-radius:.5rem!important}.rounded-xl{border-radius:.375rem!important}`;
+            if (s.reduceMotion) css += `*{animation:none!important;transition:none!important}`;
+            let el = document.getElementById('custom-appearance');
+            if (!el) { el = document.createElement('style'); el.id = 'custom-appearance'; document.head.appendChild(el); }
+            el.textContent = css;
+        }
+        matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (getSettings().theme === 'system') applyAppearance(); });
+        function setPref(k, v) { const s = getSettings(); s[k] = v; if (k === 'theme') s.darkMode = (v === 'dark'); saveSettings(s); applyAppearance(); }
+        function resetAppearance() { const s = getSettings(); ['theme', 'accent', 'fontSize', 'font', 'width', 'density', 'corners', 'reduceMotion', 'sound'].forEach(k => delete s[k]); saveSettings(s); applyAppearance(); window.router.navigate('settings'); }
+        function renderSettings() {
+            const s = getSettings(), g = (k, d) => s[k] === undefined ? d : s[k];
+            const card = 'bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 shadow-sm';
+            const sel = (k, d, o) => `<select onchange="setPref('${k}', this.value)" class="bg-slate-100 dark:bg-slate-800 border border-qBorderLight dark:border-qBorderDark rounded-xl px-3 py-2 text-sm outline-none">${o.map(x => `<option value="${x[0]}" ${g(k, d) === x[0] ? 'selected' : ''}>${x[1]}</option>`).join('')}</select>`;
+            const row = (l, sub, c) => `<div class="flex items-center justify-between gap-4 py-3 border-b last:border-0 border-qBorderLight dark:border-qBorderDark"><div><div class="text-sm font-bold">${l}</div><div class="text-xs text-slate-400">${sub}</div></div>${c}</div>`;
+            const chk = (k, d) => `<input type="checkbox" ${g(k, d) ? 'checked' : ''} onchange="setPref('${k}', this.checked)" class="rounded w-5 h-5">`;
+            const acc = g('accent', '#4255ff');
+            const sw = ['#4255ff', '#7c3aed', '#db2777', '#dc2626', '#ea580c', '#16a34a', '#0891b2', '#334155'].map(c => `<button onclick="setPref('accent', '${c}'); window.router.navigate('settings')" title="${c}" style="background:${c}" class="w-7 h-7 rounded-full border-2 ${acc === c ? 'border-slate-900 dark:border-white' : 'border-transparent'}"></button>`).join('');
+            return `<div class="max-w-2xl mx-auto space-y-6 pb-16">
+                <div class="${card}"><h1 class="text-2xl font-black">⚙️ Settings</h1><p class="text-sm text-slate-500">Changes apply instantly and are saved on this device.</p></div>
+                <div class="${card}"><h2 class="font-black mb-1">Appearance</h2>
+                    ${row('Theme', 'Light, dark, or follow your device', sel('theme', s.darkMode ? 'dark' : 'light', [['light', 'Light'], ['dark', 'Dark'], ['system', 'System']]))}
+                    ${row('Accent color', 'Buttons, links and highlights', `<div class="flex items-center gap-2 flex-wrap justify-end">${sw}<input type="color" value="${acc}" onchange="setPref('accent', this.value)" class="w-7 h-7 rounded cursor-pointer bg-transparent" title="Custom color"></div>`)}
+                    ${row('Font', 'Typeface used across the app', sel('font', 'default', [['default', 'Default'], ['serif', 'Serif'], ['mono', 'Monospace'], ['readable', 'Easy to read']]))}
+                    ${row('Text size', 'Scales the whole interface', sel('fontSize', 'normal', [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']]))}
+                    ${row('Corners', 'Rounded or square cards and buttons', sel('corners', 'round', [['round', 'Rounded'], ['square', 'Square']]))}</div>
+                <div class="${card}"><h2 class="font-black mb-1">Layout</h2>
+                    ${row('Content width', 'How wide pages can grow', sel('width', 'standard', [['narrow', 'Narrow'], ['standard', 'Standard'], ['wide', 'Wide']]))}
+                    ${row('Density', 'Compact uses less spacing', sel('density', 'comfortable', [['comfortable', 'Comfortable'], ['compact', 'Compact']]))}</div>
+                <div class="${card}"><h2 class="font-black mb-1">Behavior</h2>
+                    ${row('Sound effects', 'Correct and incorrect answer sounds', chk('sound', true))}
+                    ${row('Reduce motion', 'Turns off animations and transitions', chk('reduceMotion', false))}</div>
+                <div class="flex justify-end"><button onclick="resetAppearance()" class="text-xs font-bold px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition">Reset to defaults</button></div>
+            </div>`;
+        }
+
         const router = {
             currentView: 'dashboard',
             params: {},
             navigate(view, params = {}) {
+                if (this.currentView === 'creator' && editorDirty) {
+                    showModal('Unsaved changes', 'You have unsaved changes to this set. Leave without saving?', () => { editorDirty = false; this.navigate(view, params); });
+                    return;
+                }
                 leaveCurrentView(this.currentView);
                 const navView = view === 'folder' ? 'folders' : (view === 'merge' ? 'library' : view);
+                const _t = { dashboard: 'Home', library: 'Library', folders: 'Folders', creator: 'Editor', account: 'Account', settings: 'Settings', merge: 'Merge sets' }[view]; document.title = 'QuizIt Pro' + (_t ? ' · ' + _t : '');
                 this.currentView = view;
                 this.params = params;
                 window.scrollTo(0,0);
@@ -320,7 +376,7 @@
                     case 'folders': app.innerHTML = renderFolders(); break;
                     case 'folder': app.innerHTML = renderFolderView(params.folderId); break;
                     case 'merge': app.innerHTML = renderMerge(params.preselect || []); mergeList(); mergeDefaults(); mergePreview(); break;
-                    case 'creator': app.innerHTML = renderCreator(params.setId); initCreatorForm(params.setId, params.folderId); break;
+                    case 'creator': app.innerHTML = renderCreator(params.setId); initCreatorForm(params.setId, params.folderId); editorDirty = false; break;
                     case 'study': app.innerHTML = renderStudyHub(params.setId); decorateHub(params.setId); break;
                     case 'flashcards': app.innerHTML = renderFlashcards(params.setId); initFlashcardsEngine(params.setId); break;
                     case 'learn': app.innerHTML = renderLearn(params.setId); initLearnEngine(params.setId); break;
@@ -330,6 +386,7 @@
                     case 'blocks': app.innerHTML = renderBlocks(params.setId); initBlocksEngine(params.setId); break;
                     case 'memory': app.innerHTML = renderMemory(params.setId); initMemoryEngine(params.setId); break;
                     case 'account': app.innerHTML = renderAccount(); break;
+                    case 'settings': app.innerHTML = renderSettings(); break;
                     default: app.innerHTML = renderDashboard();
                 }
             }
@@ -708,6 +765,7 @@
         }
 
         function renderEditorCards() {
+            editorDirty = true;
             const container = document.getElementById('editor-terms-list');
             container.innerHTML = editorTerms.map((item, idx) => `
                 <div data-card-id="${escapeHtml(item.id)}" ondragstart="cardDragStart(event, '${item.id}')" ondragover="cardDragOver(event)" ondrop="cardDrop(event, '${item.id}')" ondragend="cardDragEnd(event)" class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 space-y-4 shadow-sm relative group">
@@ -904,12 +962,14 @@
         }
         function toggleEditorStar(id, btn) {
             const it = editorTerms.find(t => t.id === id); if (!it) return;
+            editorDirty = true;
             it.starred = !it.starred; btn.textContent = it.starred ? '⭐' : '☆';
         }
         function toggleStar(setId, tid, btn) {
             const d = getDB(), s = d.sets.find(x => x.id === setId), t = s && s.terms.find(x => x.id === tid);
             if (!t) return;
-            t.starred = !t.starred; saveDB(d); btn.textContent = t.starred ? '⭐' : '☆';
+            t.starred = !t.starred; saveDB(d); if (btn) btn.textContent = t.starred ? '⭐' : '☆';
+            [fcState.set, learnState.set, testState.set].forEach(ss => { if (ss && ss.id === setId) { const x = ss.terms.find(y => y.id === tid); if (x) x.starred = t.starred; } });
         }
         function renameFolderPrompt(id) {
             const f = getDB().folders.find(x => x.id === id); if (!f) return;
@@ -972,7 +1032,9 @@
             renderEditorCards();
         }
 
+        let editorDirty = false;
         function updateEditorTerm(id, field, val) {
+            editorDirty = true;
             const item = editorTerms.find(t => t.id === id);
             if (item) item[field] = val;
         }
@@ -1072,6 +1134,7 @@
             }
 
             saveDB(db);
+            editorDirty = false;
             window.router.navigate('study', { setId });
             autoPublishIfLinked(setId);
         }
@@ -1171,11 +1234,13 @@
                         </div>
 
                         <div class="flex items-center gap-3">
+                            <button onclick="starCurrentFc()" id="fc-cur-star" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark hover:bg-slate-50 dark:hover:bg-slate-800 transition">☆ Star card</button>
                             <button onclick="toggleFcStarred()" id="fc-star-btn" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark hover:bg-slate-50 dark:hover:bg-slate-800 transition">⭐ Starred</button>
                             <button onclick="toggleFcShuffle()" id="fc-shuffle-btn" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark hover:bg-slate-50 dark:hover:bg-slate-800 transition">🔀 Shuffle</button>
                             <label class="text-xs font-bold flex items-center gap-1 cursor-pointer">
                                 <input type="checkbox" id="fc-swap" onchange="toggleFcSwap()" class="rounded"> Swap Term/Def
-                            </label>
+                            </label><label class="text-xs font-bold flex items-center gap-1 cursor-pointer">
+                                <input type="checkbox" id="fc-mixed" onchange="toggleFcSwap()" class="rounded"> Mixed</label>
                             <button onclick="resetFcSession()" class="text-xs bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg font-bold">Reset</button>
                             <span id="fc-counter" class="text-sm font-bold font-mono">1 / 1</span>
                         </div>
@@ -1231,11 +1296,11 @@
                 if (cs.length) {
                     ok = true; fcState.cards = cs; fl = !!sv.flipped;
                     fcState.index = Math.min(Math.max(0, sv.index | 0), cs.length - 1);
-                    fcState.swapRoles = !!sv.swap; fcState.isShuffled = !!sv.shuf;
+                    fcState.swapRoles = !!sv.swap; fcState.mixed = !!sv.mixed; fcState.seed = Date.now(); fcState.isShuffled = !!sv.shuf;
                     showToast('Resumed where you left off ✓');
                 }
             }
-            const sw = document.getElementById('fc-swap'); if (sw) sw.checked = fcState.swapRoles;
+            const sw = document.getElementById('fc-swap'); if (sw) { sw.checked = fcState.swapRoles; sw.disabled = !!fcState.mixed; } const mx = document.getElementById('fc-mixed'); if (mx) mx.checked = !!fcState.mixed;
             const sb = document.getElementById('fc-shuffle-btn');
             if (sb && fcState.isShuffled) { sb.innerText = '↩️ Original Order'; sb.classList.add('bg-qBlue', 'text-white'); }
             setFcMode(ok && sv.mode === 'assess' ? 'assess' : 'review');
@@ -1312,7 +1377,7 @@
         }
 
         function toggleFcSwap() {
-            fcState.swapRoles = document.getElementById('fc-swap').checked;
+            fcState.swapRoles = document.getElementById('fc-swap').checked; fcState.mixed = document.getElementById('fc-mixed').checked; fcState.seed = Date.now(); document.getElementById('fc-swap').disabled = fcState.mixed;
             updateFlashcardUI();
         }
 
@@ -1340,9 +1405,11 @@
         function saveFcProgress() {
             const f = fcState; if (!f.set) return;
             if (!f.cards.length || (f.cards.length === f.originalCards.length && f.index === 0)) { clearProgress(f.set.id, 'flashcards'); return; }
-            saveProgress(f.set, 'flashcards', { ids: f.cards.map(c => c.id), index: f.index, swap: f.swapRoles, shuf: f.isShuffled, mode: f.mode, flipped: f.flipped });
+            saveProgress(f.set, 'flashcards', { ids: f.cards.map(c => c.id), index: f.index, swap: f.swapRoles, mixed: !!f.mixed, shuf: f.isShuffled, mode: f.mode, flipped: f.flipped });
         }
         function updateFlashcardUI() { renderFcCard(); saveFcProgress(); }
+        function fcSwapFor(c) { return fcState.mixed ? (hashStr(c.id + fcState.seed).charCodeAt(0) % 2 === 1) : fcState.swapRoles; }
+        function starCurrentFc() { const c = fcState.cards[fcState.index]; if (!c) return; toggleStar(fcState.set.id, c.id, null); renderFcCard(); }
         function renderFcCard() {
             const inner = document.getElementById('fc-inner');
             if (fcState.cards.length === 0) {
@@ -1354,19 +1421,21 @@
                 return;
             }
             const c = fcState.cards[fcState.index];
-            const termText = fcState.swapRoles ? c.definition : c.term;
-            const defText = fcState.swapRoles ? c.term : c.definition;
+            const swp = fcSwapFor(c);
+            const cs = document.getElementById('fc-cur-star'); if (cs) cs.textContent = c.starred ? '⭐ Starred' : '☆ Star card';
+            const termText = swp ? c.definition : c.term;
+            const defText = swp ? c.term : c.definition;
 
-            document.getElementById('fc-front-label').innerText = fcState.swapRoles ? "Definition" : "Term";
-            document.getElementById('fc-back-label').innerText = fcState.swapRoles ? "Term" : "Definition";
+            document.getElementById('fc-front-label').innerText = swp ? "Definition" : "Term";
+            document.getElementById('fc-back-label').innerText = swp ? "Term" : "Definition";
 
             document.getElementById('fc-front').innerText = termText;
             document.getElementById('fc-back').innerText = defText;
             document.getElementById('fc-counter').innerText = `${fcState.index + 1} / ${fcState.cards.length}`;
             
             const side = c.imageSide || 'back';
-            const showFrontImage = (side === 'front' && !fcState.swapRoles) || (side === 'back' && fcState.swapRoles);
-            const showBackImage = (side === 'back' && !fcState.swapRoles) || (side === 'front' && fcState.swapRoles);
+            const showFrontImage = (side === 'front' && !swp) || (side === 'back' && swp);
+            const showBackImage = (side === 'back' && !swp) || (side === 'front' && swp);
 
             document.getElementById('fc-front-img').innerHTML = (c.image && showFrontImage) ? `<img src="${c.image}" class="h-28 rounded-xl object-cover border border-qBorderLight dark:border-qBorderDark">` : '';
             document.getElementById('fc-back-img').innerHTML = (c.image && showBackImage) ? `<img src="${c.image}" class="h-28 rounded-xl object-cover border border-qBorderLight dark:border-qBorderDark">` : '';
@@ -1482,7 +1551,7 @@
                     <span class="flex gap-2">${!a.ok && c.type === 'written' && !a.skip ? `<button onclick="learnOverride()" class="bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 px-3 py-2 rounded-xl text-xs">I was correct</button>` : ''}<button onclick="learnContinue()" class="${a.ok ? 'bg-qGreen' : 'bg-red-500'} text-white px-4 py-2 rounded-xl text-xs">Continue &rarr;</button></span></div>
                     ${a.ok ? '' : `<div class="text-xs text-slate-600 dark:text-slate-300">Answer: ${escapeHtml(T(t))}</div>`}</div>`
                 : `<button onclick="learnSkip()" class="text-xs font-semibold text-slate-400 hover:text-qBlue underline">Don't know</button>`;
-            box.innerHTML = `<div class="space-y-5"><span class="text-xs font-bold uppercase tracking-wider text-slate-400">${c.type === 'mc' ? 'Choose' : 'Type'} the ${c.dir === 't' ? 'definition' : 'term'}</span><div><h3 class="text-xl font-black">${escapeHtml(prompt)}</h3>${img}</div>${body}${fb}</div>`;
+            box.innerHTML = `<div class="space-y-5"><span class="text-xs font-bold uppercase tracking-wider text-slate-400">${c.type === 'mc' ? 'Choose' : 'Type'} the ${c.dir === 't' ? 'definition' : 'term'}</span><div><div class="flex items-start justify-between gap-3"><h3 class="text-xl font-black">${escapeHtml(prompt)}</h3><button onclick="toggleStar('${s.set.id}', '${c.id}', this)" class="text-xl shrink-0 hover:scale-110 transition" title="Star this term">${t.starred ? '⭐' : '☆'}</button></div>${img}</div>${body}${fb}</div>`;
             const i = document.getElementById('learn-typed'); if (i && !a) i.focus();
         }
         function learnRec(ok, x) {
@@ -1559,6 +1628,7 @@
                     <div class="flex justify-between items-center bg-white dark:bg-[#181632] px-6 py-4 rounded-2xl border border-qBorderLight dark:border-qBorderDark shadow-sm">
                         <button onclick="window.router.navigate('study', {setId: '${setId}'})" class="text-xs font-bold text-qBlue uppercase tracking-wider hover:underline">&larr; Back</button>
                         <h2 class="text-sm font-bold">Exam Simulator</h2>
+                        <select id="test-dir" onchange="initTestEngine('${setId}', true)" class="text-xs font-bold bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg outline-none"><option value="def">Answer with definitions</option><option value="term">Answer with terms</option><option value="mixed">Mixed</option></select>
                     </div>
                     <div id="test-questions" class="space-y-6"></div>
                     <div id="test-submit-wrapper" class="flex justify-end pt-4">
@@ -1568,20 +1638,23 @@
             `;
         }
 
-        function initTestEngine(setId) {
+        function initTestEngine(setId, fresh) {
             const set = getDB().sets.find(s => s.id === setId);
             if (!set || set.terms.length === 0) return;
             testState.set = set; testState.submitted = false;
-            const sv = loadProgress(set, 'test');
+            const sv = fresh ? null : loadProgress(set, 'test'), dsel = document.getElementById('test-dir');
+            if (sv && sv.dir && dsel) dsel.value = sv.dir;
+            const dir = dsel ? dsel.value : 'def';
             const ok = sv && Array.isArray(sv.questions) && sv.questions.length && sv.questions.every(q => q && /^q_\d+$/.test(q.id) && typeof q.prompt === 'string' && typeof q.correct === 'string' && Array.isArray(q.options));
             testState.questions = ok ? sv.questions : set.terms.map((t, idx) => {
                 let distractors = set.terms.filter(x => x.id !== t.id).sort(() => Math.random() - 0.5).slice(0, 3);
-                let options = [t, ...distractors].sort(() => Math.random() - 0.5).map(o => o.definition);
-                return { id: 'q_' + idx, prompt: t.term, correct: t.definition, options: options };
+                const d = dir === 'mixed' ? Math.random() < 0.5 : dir === 'term';
+                let options = [t, ...distractors].sort(() => Math.random() - 0.5).map(o => d ? o.term : o.definition);
+                return { id: 'q_' + idx, prompt: d ? t.definition : t.term, correct: d ? t.term : t.definition, options: options };
             });
             document.getElementById('test-questions').innerHTML = testState.questions.map((q, idx) => `
                 <div class="bg-white dark:bg-[#181632] border border-qBorderLight dark:border-qBorderDark rounded-3xl p-6 sm:p-8 space-y-4" id="test-card-${idx}">
-                    <span class="text-xs font-bold text-slate-400 font-mono">Question ${idx + 1}</span>
+                    <div class="flex justify-between items-center"><span class="text-xs font-bold text-slate-400 font-mono">Question ${idx + 1}</span><button onclick="toggleStar('${set.id}', '${set.terms[idx].id}', this)" class="text-lg hover:scale-110 transition" title="Star this term">${set.terms[idx].starred ? '⭐' : '☆'}</button></div>
                     <h3 class="text-lg font-bold">${escapeHtml(q.prompt)}</h3>
                     <div class="space-y-2">
                         ${q.options.map(opt => `
@@ -1604,7 +1677,7 @@
             const a = {};
             t.questions.forEach(q => { const s = document.querySelector(`input[name="${q.id}"]:checked`); if (s) a[q.id] = s.value; });
             if (!Object.keys(a).length) { clearProgress(t.set.id, 'test'); return; }
-            saveProgress(t.set, 'test', { questions: t.questions, answers: a });
+            saveProgress(t.set, 'test', { questions: t.questions, answers: a, dir: (document.getElementById('test-dir') || {}).value });
         }
 
         function submitTest() {
@@ -1635,7 +1708,8 @@
                         <div class="flex items-center gap-3 text-xs font-bold">
                             <label class="flex items-center gap-1 cursor-pointer">
                                 <input type="checkbox" id="match-swap" onchange="initMatchEngine('${setId}', true)"> Swap Roles
-                            </label>
+                            </label><label class="flex items-center gap-1 cursor-pointer">
+                                <input type="checkbox" id="match-mixed" onchange="initMatchEngine('${setId}', true)"> Mixed</label>
                             <select id="match-diff" onchange="initMatchEngine('${setId}', true)" class="bg-slate-100 dark:bg-slate-800 p-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark outline-none">
                                 <option value="easy">Easy (4 Pairs)</option>
                                 <option value="normal" selected>Normal (6 Pairs)</option>
@@ -1655,16 +1729,17 @@
             matchState.set = set;
             const g = id => document.getElementById(id), sv = fresh ? null : loadProgress(set, 'match');
             if (sv && Array.isArray(sv.items) && sv.items.length) {
-                g('match-swap').checked = !!sv.swap; g('match-diff').value = sv.diff || 'normal';
+                g('match-swap').checked = !!sv.swap; g('match-mixed').checked = !!sv.mixed; g('match-diff').value = sv.diff || 'normal';
                 matchState.items = sv.items; matchState.timer = +sv.timer || 0;
                 showToast('Resumed where you left off ✓');
             } else {
-                const swap = g('match-swap') ? g('match-swap').checked : false;
+                const swap0 = g('match-swap') ? g('match-swap').checked : false, mixed = !!(g('match-mixed') && g('match-mixed').checked);
                 const diff = g('match-diff') ? g('match-diff').value : 'normal';
                 let count = 6; if (diff === 'easy') count = 4; if (diff === 'hard') count = 8;
                 const subset = [...set.terms].sort(() => Math.random() - 0.5).slice(0, count);
                 let deck = [];
                 subset.forEach(t => {
+                    const swap = mixed ? Math.random() < 0.5 : swap0;
                     deck.push({ id: t.id, text: swap ? t.definition : t.term, type: 'term', matched: false });
                     deck.push({ id: t.id, text: swap ? t.term : t.definition, type: 'def', matched: false });
                 });
@@ -1684,7 +1759,7 @@
             const m = matchState; if (!m.set) return;
             if (!m.items.some(i => i.matched) || m.items.every(i => i.matched)) { clearProgress(m.set.id, 'match'); return; }
             const g = id => document.getElementById(id);
-            saveProgress(m.set, 'match', { items: m.items, timer: m.timer, swap: g('match-swap') ? g('match-swap').checked : false, diff: g('match-diff') ? g('match-diff').value : 'normal' });
+            saveProgress(m.set, 'match', { items: m.items, timer: m.timer, swap: g('match-swap') ? g('match-swap').checked : false, mixed: !!(g('match-mixed') && g('match-mixed').checked), diff: g('match-diff') ? g('match-diff').value : 'normal' });
         }
 
         function renderMatchBoard() {
@@ -1744,7 +1819,8 @@
                         <div class="flex items-center gap-3 text-xs font-bold">
                             <label class="flex items-center gap-1 cursor-pointer">
                                 <input type="checkbox" id="blast-swap" onchange="initBlastEngine('${setId}', true)"> Swap Prompt/Answer
-                            </label>
+                            </label><label class="flex items-center gap-1 cursor-pointer">
+                                <input type="checkbox" id="blast-mixed" onchange="initBlastEngine('${setId}', true)"> Mixed</label>
                             <select id="blast-diff" onchange="initBlastEngine('${setId}', true)" class="bg-slate-100 dark:bg-slate-800 p-1.5 rounded-lg border border-qBorderLight dark:border-qBorderDark outline-none">
                                 <option value="0.5">Slow</option>
                                 <option value="1" selected>Normal Speed</option>
@@ -1770,7 +1846,7 @@
 
             stopBlast();
             const sv = fresh ? null : loadProgress(set, 'blast');
-            if (sv && Array.isArray(sv.ast)) { document.getElementById('blast-swap').checked = !!sv.swap; document.getElementById('blast-diff').value = String(sv.diff); }
+            if (sv && Array.isArray(sv.ast)) { document.getElementById('blast-swap').checked = !!sv.swap; document.getElementById('blast-mixed').checked = !!sv.mixed; document.getElementById('blast-diff').value = String(sv.diff); }
             const swap = document.getElementById('blast-swap') ? document.getElementById('blast-swap').checked : false;
             const diff = document.getElementById('blast-diff') ? parseFloat(document.getElementById('blast-diff').value) : 1;
 
@@ -1778,7 +1854,7 @@
             blastState.score = 0;
             blastState.activeAsteroids = [];
             blastState.running = true;
-            blastState.swapRoles = swap;
+            blastState.swapRoles = swap; blastState.mixed = !!(document.getElementById('blast-mixed') && document.getElementById('blast-mixed').checked);
             blastState.speedMult = diff;
             if (sv && Array.isArray(sv.ast)) {
                 blastState.score = +sv.score || 0;
@@ -1799,8 +1875,8 @@
                     const termObj = set.terms[Math.floor(Math.random() * set.terms.length)];
                     blastState.activeAsteroids.push({
                         id: termObj.id,
-                        prompt: blastState.swapRoles ? termObj.definition : termObj.term,
-                        target: blastState.swapRoles ? termObj.term : termObj.definition,
+                        prompt: (window._bsw = blastState.mixed ? Math.random() < 0.5 : blastState.swapRoles) ? termObj.definition : termObj.term,
+                        target: window._bsw ? termObj.term : termObj.definition,
                         x: Math.random() * 600 + 50,
                         y: -30,
                         speed: (0.5 + Math.random() * 0.8) * blastState.speedMult
@@ -1860,7 +1936,7 @@
             const b = blastState; if (!b.set) return;
             if (!b.score) { clearProgress(b.set.id, 'blast'); return; }
             const d = document.getElementById('blast-diff');
-            saveProgress(b.set, 'blast', { score: b.score, ast: b.activeAsteroids, swap: b.swapRoles, diff: d ? d.value : b.speedMult });
+            saveProgress(b.set, 'blast', { score: b.score, ast: b.activeAsteroids, swap: b.swapRoles, mixed: !!b.mixed, diff: d ? d.value : b.speedMult });
         }
 
         function handleBlastInput(e) {
@@ -1914,7 +1990,8 @@
                         <div class="flex items-center gap-3 text-xs font-bold">
                             <label class="flex items-center gap-1 cursor-pointer">
                                 <input type="checkbox" id="blocks-swap" onchange="toggleBlocksSwap('${setId}')"> Swap Mode (Test Term vs Def)
-                            </label>
+                            </label><label class="flex items-center gap-1 cursor-pointer">
+                                <input type="checkbox" id="blocks-mixed" onchange="toggleBlocksSwap('${setId}')"> Mixed</label>
                             <button onclick="initBlocksEngine('${setId}', true)" class="bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-lg text-xs font-bold">Restart</button>
                         </div>
                         <div class="flex items-center gap-4">
@@ -1950,7 +2027,7 @@
         }
 
         function toggleBlocksSwap(setId) {
-            blocksState.swapRoles = document.getElementById('blocks-swap').checked;
+            blocksState.swapRoles = document.getElementById('blocks-swap').checked; blocksState.mixed = document.getElementById('blocks-mixed').checked;
         }
 
         function initBlocksEngine(setId, fresh) {
@@ -1963,11 +2040,11 @@
                 blocksState.grid = sv.grid.map(r => r.map(v => v === 1 ? 1 : 0));
                 blocksState.score = +sv.score || 0; blocksState.placedCount = +sv.placed || 0;
                 blocksState.dock = sv.dock.map(i => BLOCK_SHAPES[i] || null);
-                blocksState.swapRoles = !!sv.swap; if (sw) sw.checked = blocksState.swapRoles;
+                blocksState.swapRoles = !!sv.swap; blocksState.mixed = !!sv.mixed; if (sw) sw.checked = blocksState.swapRoles; if (document.getElementById('blocks-mixed')) document.getElementById('blocks-mixed').checked = blocksState.mixed;
                 showToast('Resumed where you left off ✓');
             } else {
                 blocksState.score = 0; blocksState.placedCount = 0;
-                blocksState.swapRoles = sw ? sw.checked : false;
+                blocksState.swapRoles = sw ? sw.checked : false; blocksState.mixed = !!(document.getElementById('blocks-mixed') && document.getElementById('blocks-mixed').checked);
                 blocksState.grid = Array(8).fill(null).map(() => Array(8).fill(0));
                 replenishBlocksDock();
             }
@@ -1977,7 +2054,7 @@
         function saveBlocksProgress() {
             const b = blocksState; if (!b.set) return;
             if (!b.placedCount && !b.score) { clearProgress(b.set.id, 'blocks'); return; }
-            saveProgress(b.set, 'blocks', { grid: b.grid, score: b.score, placed: b.placedCount, dock: b.dock.map(s => s ? BLOCK_SHAPES.indexOf(s) : -1), swap: b.swapRoles, modal: b.modalOpen });
+            saveProgress(b.set, 'blocks', { grid: b.grid, score: b.score, placed: b.placedCount, dock: b.dock.map(s => s ? BLOCK_SHAPES.indexOf(s) : -1), swap: b.swapRoles, mixed: !!b.mixed, modal: b.modalOpen });
         }
 
         function replenishBlocksDock() {
@@ -2137,7 +2214,7 @@
             const distractors = terms.filter(t => t.id !== current.id).sort(() => Math.random() - 0.5).slice(0, 3);
             const options = [current, ...distractors].sort(() => Math.random() - 0.5);
 
-            const isSwap = blocksState.swapRoles;
+            const isSwap = blocksState.mixed ? Math.random() < 0.5 : blocksState.swapRoles;
             const promptText = isSwap ? current.definition : current.term;
 
             document.getElementById('blocks-q-type-label').innerText = isSwap ? "Select the matching Term:" : "Select the matching Definition:";
@@ -3194,7 +3271,7 @@
 
         window.addEventListener('DOMContentLoaded', () => {
             const settings = getSettings();
-            applyTheme(settings.darkMode);
+            applyAppearance();
             window.router.navigate('dashboard');
             handleLinkHash();
             window.addEventListener('hashchange', handleLinkHash);
@@ -3202,6 +3279,8 @@
             Object.assign(SAVERS, { flashcards: saveFcProgress, learn: saveLearnProgress, test: saveTestProgress, match: saveMatchProgress, blast: saveBlastProgress, blocks: saveBlocksProgress, memory: saveMemoryProgress });
             window.addEventListener('pagehide', persistCurrentView);
             window.addEventListener('beforeunload', persistCurrentView);
+            window.addEventListener('beforeunload', e => { if (router.currentView === 'creator' && editorDirty) { e.preventDefault(); e.returnValue = ''; } });
+            ['input', 'change'].forEach(ev => document.addEventListener(ev, e => { if (router.currentView === 'creator' && e.target.closest && e.target.closest('#app')) editorDirty = true; }));
             const mdl = document.getElementById('custom-modal');
             mdl.addEventListener('click', e => { if (e.target === mdl) closeModal(); });
             document.addEventListener('keydown', e => { if (e.key === 'Escape' && !mdl.classList.contains('hidden')) closeModal(); });
